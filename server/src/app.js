@@ -128,7 +128,7 @@ app.use("/api/calls", callRouter);
 app.use("/api", (req, res) =>
   res.status(404).json({ error: "Endpoint not found" }),
 );
-if (env.NODE_ENV === "production") {
+if (env.NODE_ENV !== "test") {
   const dist = fileURLToPath(new URL("../../client/dist", import.meta.url));
   if (fs.existsSync(path.join(dist, "index.html"))) {
     app.use(express.static(dist));
@@ -141,6 +141,8 @@ if (env.NODE_ENV === "production") {
         res.set("X-Robots-Tag", "noindex, nofollow");
       res.sendFile(path.join(dist, "index.html"));
     });
+  } else if (env.NODE_ENV === "production") {
+    console.warn("client/dist/index.html not found; run npm run build");
   }
 }
 app.use(errorHandler);
