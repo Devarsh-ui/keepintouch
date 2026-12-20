@@ -25,23 +25,45 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Avatar } from "./common";
 import { emit, refresh, request, showError, socket, store } from "../store";
 import { playCallTone, unlockCallAudio } from "../services/callAudio";
+import {
+  hasActivePushSubscription,
+  showLocalNotification,
+} from "../services/push";
 
 const Context = createContext(null);
 export const useCalls = () => useContext(Context);
+const CALL_KEY = "kit-active-call";
+const CALL_MIN_KEY = "kit-call-minimized";
+function readSavedCall() {
+  try {
+    const raw = sessionStorage.getItem(CALL_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+function readSavedMinimized() {
+  try {
+    return sessionStorage.getItem(CALL_MIN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 export function CallsProvider({ children }) {
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
   const location = useLocation();
-  const [call, setCall] = useState(null);
-  const [minimized, setMinimized] = useState(false);
+  const [call, setCall] = useState(readSavedCall);
+  const [minimized, setMinimized] = useState(readSavedMinimized);
   const [working, setWorking] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [signalingOnline, setSignalingOnline] = useState(socket.connected);
   const [audioReady, setAudioReady] = useState(false);
-  const current = useRef(null);
+  const current = useRef(call);
   const busy = useRef(false);
   const earlyAvailability = useRef(null);
-  const answerPlayed = useRef(null);
+  const answerPlayed = useRef(call?.status === "answered" ? call._id : null);
+  const restored = useRef(false);
   const pc = useRef(null);
   const local = useRef(null);
   const remote = useRef(null);
@@ -61,25 +83,44 @@ export function CallsProvider({ children }) {
   function update(value) {
     current.current = value;
     setCall(value);
+    try {
+      if (value) sessionStorage.setItem(CALL_KEY, JSON.stringify(value));
+      else {
+        sessionStorage.removeItem(CALL_KEY);
+        sessionStorage.removeItem(CALL_MIN_KEY);
+      }
+    } catch {}
   }
-  function cleanup() {
+  useEffect(() => {
+    try {
+      if (call) sessionStorage.setItem(CALL_MIN_KEY, minimized ? "1" : "0");
+    } catch {}
+  }, [minimized, call?._id]);
+  function resetPeer() {
     clearTimeout(disconnectTimer.current);
     if (pc.current) pc.current.onconnectionstatechange = null;
     pc.current?.close();
     pc.current = null;
-    local.current?.getTracks().forEach((track) => track.stop());
-    local.current = null;
     remote.current = null;
     candidates.current = [];
-    setStream(null);
     setRemoteStream(null);
+  }
+  function cleanup(clearStorage = true) {
+    resetPeer();
+    local.current?.getTracks().forEach((track) => track.stop());
+    local.current = null;
+    setStream(null);
     setMuted(false);
     setCamera(true);
     setDuration(0);
     setConnection("Connecting");
     setMinimized(false);
     earlyAvailability.current = null;
-    update(null);
+    if (clearStorage) update(null);
+    else {
+      current.current = null;
+      setCall(null);
+    }
   }
   async function media(type) {
     if (!navigator.mediaDevices?.getUserMedia)
@@ -114,6 +155,15 @@ export function CallsProvider({ children }) {
     local.current = value;
     setStream(value);
   }
+  async function signalEnd(id, reject = false) {
+    const action = reject ? "reject" : "end";
+    try {
+      if (socket.connected) await emit(`call:${action}`, { id });
+      else await request("post", `/calls/${id}/${action}`);
+    } catch {
+      await request("post", `/calls/${id}/${action}`).catch(() => {});
+    }
+  }
   async function peer(id) {
     if (pc.current) return pc.current;
     const iceServers = await request("get", "/calls/ice");
@@ -138,12 +188,12 @@ export function CallsProvider({ children }) {
       clearTimeout(disconnectTimer.current);
       if (connection.connectionState === "disconnected") {
         disconnectTimer.current = setTimeout(() => {
-          emit("call:end", { id }).catch(() => {});
+          signalEnd(id, false);
           cleanup();
         }, 15000);
       }
       if (connection.connectionState === "failed") {
-        emit("call:end", { id }).catch(() => {});
+        signalEnd(id, false);
         cleanup();
       }
     };
@@ -224,18 +274,102 @@ export function CallsProvider({ children }) {
     const row = current.current;
     if (!row) return;
     cleanup();
-    try {
-      await emit(reject ? "call:reject" : "call:end", { id: row._id });
-    } catch (err) { showError(err); }
+    await signalEnd(row._id, reject);
   }
   useEffect(() => {
     if (!user) return;
+    let staleTimer;
+    const clearStale = () => {
+      clearTimeout(staleTimer);
+      restored.current = true;
+    };
+    const scheduleStaleCheck = () => {
+      clearTimeout(staleTimer);
+      if (current.current && !restored.current) {
+        staleTimer = setTimeout(() => {
+          if (current.current && !restored.current) cleanup();
+        }, 4000);
+      }
+    };
     const incoming = (row) => {
+      clearStale();
       if (!current.current) {
         setMinimized(true);
         update({ ...row, direction: "incoming" });
+        if (document.hidden && !hasActivePushSubscription()) {
+          showLocalNotification(
+            `Incoming ${row.type} call from ${row.peer?.name || "Your contact"}`,
+            {
+              body: "Tap to answer",
+              tag: "kit-call",
+              renotify: true,
+              requireInteraction: true,
+              data: { link: `/app/chats/${row.conversation}` },
+            },
+          );
+        }
       }
-      if (current.current?._id === row._id) emit("call:alerting", { id: row._id }).catch(() => {});
+      if (current.current?._id === row._id && !current.current.otherDevice)
+        emit("call:alerting", { id: row._id }).catch(() => {});
+    };
+    const restore = async (row) => {
+      clearStale();
+      if (row.status === "answered") answerPlayed.current = row._id;
+      update(row);
+      try {
+        if (!local.current) {
+          const value = await media(row.type);
+          if (current.current?._id !== row._id) {
+            value.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          setLocalMedia(value);
+        }
+        if (row.status === "answered") {
+          resetPeer();
+          const conn = await peer(row._id);
+          if (current.current?._id !== row._id) return;
+          if (row.direction === "outgoing") {
+            const offer = await conn.createOffer();
+            await conn.setLocalDescription(offer);
+            await emit("call:offer", {
+              id: row._id,
+              signal: { type: offer.type, sdp: offer.sdp },
+            });
+          } else {
+            await emit("call:rejoin", { id: row._id });
+          }
+        }
+      } catch (err) {
+        showError(err);
+      }
+    };
+    const otherDevice = (row) => {
+      clearStale();
+      answerPlayed.current = row._id;
+      resetPeer();
+      local.current?.getTracks().forEach((track) => track.stop());
+      local.current = null;
+      setStream(null);
+      setMinimized(true);
+      update({ ...row, direction: "incoming", otherDevice: true });
+    };
+    const rejoin = async ({ id }) => {
+      const active = current.current;
+      if (!active || active._id !== id || active.direction !== "outgoing")
+        return;
+      try {
+        resetPeer();
+        const conn = await peer(id);
+        const offer = await conn.createOffer();
+        await conn.setLocalDescription(offer);
+        await emit("call:offer", {
+          id,
+          signal: { type: offer.type, sdp: offer.sdp },
+        });
+      } catch (err) {
+        showError(err);
+      }
     };
     const availability = (row) => {
       if (current.current?._id === row.id && current.current.status === "ringing") update({ ...current.current, recipientReachable: row.reachable });
@@ -259,8 +393,9 @@ export function CallsProvider({ children }) {
         }
     };
     const offer = async ({ id, signal }) => {
-      if (current.current?._id !== id) return;
+      if (current.current?._id !== id || current.current.otherDevice) return;
       try {
+        if (pc.current) resetPeer();
         const connection = await peer(id);
         await connection.setRemoteDescription(signal);
         await flush(connection);
@@ -276,7 +411,7 @@ export function CallsProvider({ children }) {
       }
     };
     const answer = async ({ id, signal }) => {
-      if (current.current?._id !== id) return;
+      if (current.current?._id !== id || current.current.otherDevice) return;
       try {
         await pc.current.setRemoteDescription(signal);
         await flush(pc.current);
@@ -286,7 +421,7 @@ export function CallsProvider({ children }) {
       }
     };
     const ice = async ({ id, signal }) => {
-      if (current.current?._id !== id) return;
+      if (current.current?._id !== id || current.current.otherDevice) return;
       try {
         if (pc.current?.remoteDescription)
           await pc.current.addIceCandidate(signal);
@@ -296,10 +431,16 @@ export function CallsProvider({ children }) {
       }
     };
     const ended = (row) => {
+      clearStale();
       if (current.current?._id === row._id) cleanup();
     };
+    if (socket.connected) scheduleStaleCheck();
     const bindings = {
+      connect: scheduleStaleCheck,
       "call:incoming": incoming,
+      "call:restore": restore,
+      "call:other-device": otherDevice,
+      "call:rejoin": rejoin,
       "call:availability": availability,
       "call:accepted": accepted,
       "call:offer": offer,
@@ -310,9 +451,10 @@ export function CallsProvider({ children }) {
     for (const [event, handler] of Object.entries(bindings))
       socket.on(event, handler);
     return () => {
+      clearTimeout(staleTimer);
       for (const [event, handler] of Object.entries(bindings))
         socket.off(event, handler);
-      cleanup();
+      cleanup(false);
     };
   }, [user?._id]);
   useEffect(() => {
@@ -335,18 +477,18 @@ export function CallsProvider({ children }) {
     };
   }, [user?._id]);
   const canSignal = online && signalingOnline;
-  const ringingTone = call?.status === "ringing" ? !canSignal ? "unavailable" : call.direction === "incoming" ? "incoming" : call.recipientReachable !== false ? "ringback" : "unavailable" : null;
-  const connectionLost = call?.status === "answered" && (!online || ["disconnected", "failed"].includes(connection));
+  const ringingTone = call?.otherDevice ? null : call?.status === "ringing" ? !canSignal ? "unavailable" : call.direction === "incoming" ? "incoming" : call.recipientReachable !== false ? "ringback" : "unavailable" : null;
+  const connectionLost = !call?.otherDevice && call?.status === "answered" && (!online || ["disconnected", "failed"].includes(connection));
   useEffect(() => {
     const tone = ringingTone || (connectionLost ? "unavailable" : null);
     if (!tone) return;
     return playCallTone(tone, preferencesRef.current, Boolean(ringingTone));
   }, [ringingTone, connectionLost, call?._id, preferences.ringtone, preferences.ringtoneVolume, preferences.callTones]);
   useEffect(() => {
-    if (call?.status !== "answered" || answerPlayed.current === call._id) return;
+    if (call?.otherDevice || call?.status !== "answered" || answerPlayed.current === call._id) return;
     answerPlayed.current = call._id;
     return playCallTone("connected", preferencesRef.current);
-  }, [call?._id, call?.status]);
+  }, [call?._id, call?.status, call?.otherDevice]);
   useEffect(() => {
     if (call?.status !== "ringing") return;
     const remaining = Math.max(5000, Math.min(40000, 40000 - (Date.now() - new Date(call.createdAt))));
@@ -405,7 +547,17 @@ export function CallsProvider({ children }) {
     }
   }
   const clock = `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
-  const statusText = call?.status === "answered" ? `${connectionLost ? "Reconnecting…" : connection === "connected" ? "Connected" : "Connecting…"} · ${clock}` : !canSignal ? "Waiting for connection…" : call?.direction === "incoming" ? `Incoming ${call.type} call` : call?.recipientReachable !== false ? "Ringing…" : "Waiting for contact to connect…";
+  const statusText = call?.otherDevice
+    ? `Accepted on another device · Ongoing · ${clock}`
+    : call?.status === "answered"
+      ? `${connectionLost ? "Reconnecting…" : connection === "connected" ? "Connected" : "Connecting…"} · ${clock}`
+      : !canSignal
+        ? "Waiting for connection…"
+        : call?.direction === "incoming"
+          ? `Incoming ${call.type} call`
+          : call?.recipientReachable !== false
+            ? "Ringing…"
+            : "Waiting for contact to connect…";
   function backToChats() {
     setMinimized(true);
     if (!location.pathname.startsWith("/app/chats/")) navigate(`/app/chats/${call.conversation}`);
@@ -433,98 +585,121 @@ export function CallsProvider({ children }) {
             </span>
           </button>
           <div className="call-top-actions">
-            {!audioReady &&
-              ringingTone &&
-              preferences.ringtoneVolume !== 0 &&
-              (ringingTone !== "incoming"
-                ? preferences.callTones !== false
-                : preferences.ringtone !== "silent") && (
-                <button
-                  type="button"
-                  className="call-top-btn"
-                  onClick={() =>
-                    unlockCallAudio().then(setAudioReady).catch(showError)
-                  }
-                  aria-label="Enable call sound"
-                >
-                  <Volume2 size={15} />
-                </button>
-              )}
-            {call.status === "ringing" && call.direction === "incoming" ? (
-              <button
-                type="button"
-                className="call-top-btn accept"
-                onClick={accept}
-                aria-label="Accept call"
-                disabled={working || !online}
-              >
-                <Phone size={15} />
-                <span>Accept</span>
-              </button>
-            ) : (
+            {call.otherDevice ? (
               <>
                 <button
                   type="button"
                   className="call-top-btn"
-                  onClick={() => {
-                    local.current
-                      ?.getAudioTracks()
-                      .forEach((track) => (track.enabled = muted));
-                    setMuted(!muted);
-                  }}
-                  aria-label={muted ? "Unmute" : "Mute"}
+                  onClick={() => setMinimized(false)}
+                  aria-label="Open call details"
                 >
-                  {muted ? <MicOff size={15} /> : <Mic size={15} />}
+                  <Maximize2 size={15} />
                 </button>
-                {call.type === "video" && (
+                <button
+                  type="button"
+                  className="call-top-btn decline"
+                  onClick={() => cleanup()}
+                  aria-label="Dismiss notice"
+                >
+                  Dismiss
+                </button>
+              </>
+            ) : (
+              <>
+                {!audioReady &&
+                  ringingTone &&
+                  preferences.ringtoneVolume !== 0 &&
+                  (ringingTone !== "incoming"
+                    ? preferences.callTones !== false
+                    : preferences.ringtone !== "silent") && (
+                    <button
+                      type="button"
+                      className="call-top-btn"
+                      onClick={() =>
+                        unlockCallAudio().then(setAudioReady).catch(showError)
+                      }
+                      aria-label="Enable call sound"
+                    >
+                      <Volume2 size={15} />
+                    </button>
+                  )}
+                {call.status === "ringing" && call.direction === "incoming" ? (
                   <button
                     type="button"
-                    className="call-top-btn"
-                    onClick={() => {
-                      local.current
-                        ?.getVideoTracks()
-                        .forEach((track) => (track.enabled = !camera));
-                      setCamera(!camera);
-                    }}
-                    aria-label="Toggle camera"
+                    className="call-top-btn accept"
+                    onClick={accept}
+                    aria-label="Accept call"
+                    disabled={working || !online}
                   >
-                    {camera ? <Camera size={15} /> : <CameraOff size={15} />}
+                    <Phone size={15} />
+                    <span>Accept</span>
                   </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="call-top-btn"
+                      onClick={() => {
+                        local.current
+                          ?.getAudioTracks()
+                          .forEach((track) => (track.enabled = muted));
+                        setMuted(!muted);
+                      }}
+                      aria-label={muted ? "Unmute" : "Mute"}
+                    >
+                      {muted ? <MicOff size={15} /> : <Mic size={15} />}
+                    </button>
+                    {call.type === "video" && (
+                      <button
+                        type="button"
+                        className="call-top-btn"
+                        onClick={() => {
+                          local.current
+                            ?.getVideoTracks()
+                            .forEach((track) => (track.enabled = !camera));
+                          setCamera(!camera);
+                        }}
+                        aria-label="Toggle camera"
+                      >
+                        {camera ? <Camera size={15} /> : <CameraOff size={15} />}
+                      </button>
+                    )}
+                  </>
                 )}
+                <button
+                  type="button"
+                  className="call-top-btn"
+                  onClick={() => setMinimized(false)}
+                  aria-label="Open call"
+                >
+                  <Maximize2 size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="call-top-btn decline"
+                  onClick={() =>
+                    end(call.status === "ringing" && call.direction === "incoming")
+                  }
+                  aria-label="End or reject call"
+                >
+                  <PhoneOff size={15} />
+                </button>
               </>
             )}
-            <button
-              type="button"
-              className="call-top-btn"
-              onClick={() => setMinimized(false)}
-              aria-label="Open call"
-            >
-              <Maximize2 size={15} />
-            </button>
-            <button
-              type="button"
-              className="call-top-btn decline"
-              onClick={() =>
-                end(call.status === "ringing" && call.direction === "incoming")
-              }
-              aria-label="End or reject call"
-            >
-              <PhoneOff size={15} />
-            </button>
           </div>
-          {!(call.type === "video" && call.status === "answered") && (
+          {!call.otherDevice && !(call.type === "video" && call.status === "answered") && (
             <audio ref={remoteVideo} autoPlay />
           )}
         </div>
       )}
       {children}
-      {call && (!minimized || (call.type === "video" && call.status === "answered")) && (
+      {call && (!minimized || (!call.otherDevice && call.type === "video" && call.status === "answered")) && (
         <div className={`call-screen ${minimized ? "call-dock" : ""}`} role={minimized ? "region" : "dialog"} aria-label={minimized ? "Minimized video call" : "Call"}>
           <div className="call-header">
             <div className="call-heading"><strong>{minimized ? call.peer?.name || "Your contact" : `Keep in Touch · ${call.type} call`}</strong><span role="status">{statusText}</span></div>
             <button className="call-minimize" type="button" onClick={minimized ? () => setMinimized(false) : backToChats} aria-label={minimized ? "Open call" : "Minimize call and return to chats"} title={minimized ? "Open call" : "Back to chats"}>{minimized ? <Maximize2 size={20}/> : <MessageCircle size={20}/>}<span>{minimized ? "Open call" : "Back to chats"}</span></button>
           </div>
-          {call.type === "video" && call.status === "answered" ? (
+          {!call.otherDevice && call.type === "video" && call.status === "answered" ? (
             <div className="video-frame">
               <video ref={remoteVideo} autoPlay playsInline />
               <video
@@ -542,11 +717,22 @@ export function CallsProvider({ children }) {
               <p>
                 {statusText}
               </p>
-              <audio ref={remoteVideo} autoPlay />
+              {!call.otherDevice && <audio ref={remoteVideo} autoPlay />}
             </div>
           )}
-          {!minimized && !audioReady && ringingTone && preferences.ringtoneVolume !== 0 && (ringingTone !== "incoming" ? preferences.callTones !== false : preferences.ringtone !== "silent") && <button type="button" className="btn btn-outline call-enable-sound" onClick={() => unlockCallAudio().then(setAudioReady).catch(showError)}><Volume2 size={17}/> Enable call sound</button>}
-          {!minimized && <div className="call-controls">
+          {!minimized && !call.otherDevice && !audioReady && ringingTone && preferences.ringtoneVolume !== 0 && (ringingTone !== "incoming" ? preferences.callTones !== false : preferences.ringtone !== "silent") && <button type="button" className="btn btn-outline call-enable-sound" onClick={() => unlockCallAudio().then(setAudioReady).catch(showError)}><Volume2 size={17}/> Enable call sound</button>}
+          {!minimized && (call.otherDevice ? (
+            <div className="call-controls">
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => cleanup()}
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : (
+            <div className="call-controls">
             {call.status === "ringing" && call.direction === "incoming" ? (
               <button
                 className="call-button accept"
@@ -629,7 +815,8 @@ export function CallsProvider({ children }) {
             >
               <PhoneOff />
             </button>
-          </div>}
+          </div>
+          ))}
         </div>
       )}
     </Context.Provider>

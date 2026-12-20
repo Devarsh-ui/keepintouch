@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
+  Bell,
   Check,
   Moon,
   Monitor,
@@ -100,24 +101,55 @@ export function ThemeManager() {
 export function Toast() {
   const message = useSelector((state) => state.toast);
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   useEffect(() => {
     if (!message) return;
-    const id = setTimeout(() => dispatch(toast("")), 5000);
+    const id = setTimeout(() => dispatch(toast(null)), 4500);
     return () => clearTimeout(id);
-  }, [message]);
-  return (
-    message && (
-      <div className="app-toast" role="status">
-        <span>{message}</span>
+  }, [message, dispatch]);
+  if (!message) return null;
+  if (message.link) {
+    return (
+      <div className="dynamic-island" role="status">
         <button
-          className="icon-button"
-          onClick={() => dispatch(toast(""))}
+          type="button"
+          className="dynamic-island-main"
+          onClick={() => {
+            const target = message.link;
+            dispatch(toast(null));
+            navigate(target);
+          }}
+        >
+          <span className="dynamic-island-icon" aria-hidden="true">
+            <Bell size={15} />
+          </span>
+          <span className="dynamic-island-copy">
+            <strong>{message.title}</strong>
+            {message.body && <small>{message.body}</small>}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="dynamic-island-close"
+          onClick={() => dispatch(toast(null))}
           aria-label="Dismiss"
         >
-          <X size={16} />
+          <X size={15} />
         </button>
       </div>
-    )
+    );
+  }
+  return (
+    <div className="app-toast" role="status">
+      <span>{message.title}</span>
+      <button
+        className="icon-button"
+        onClick={() => dispatch(toast(null))}
+        aria-label="Dismiss"
+      >
+        <X size={16} />
+      </button>
+    </div>
   );
 }
 export function Avatar({ person, size = 44 }) {

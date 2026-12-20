@@ -50,6 +50,12 @@ import {
   store,
   settings as updateSettings,
 } from "./store";
+import {
+  hasActivePushSubscription,
+  isBrowserNotificationsEnabled,
+  showLocalNotification,
+  syncPushSubscription,
+} from "./services/push";
 
 function Protected({ admin = false }) {
   const { ready, user } = useSelector((state) => state);
@@ -97,12 +103,19 @@ function Runtime() {
   const settings = useSelector((state) => state.settings);
   const audio = useRef(null);
   const location = useLocation();
+  const locationPath = useRef(location.pathname);
+  locationPath.current = location.pathname;
   useEffect(() => {
     refresh().catch(() => dispatch(session(null)));
     request("get", "/public/settings")
       .then((value) => dispatch(updateSettings(value)))
       .catch(() => {});
   }, []);
+  useEffect(() => {
+    if (user?._id && isBrowserNotificationsEnabled()) {
+      syncPushSubscription(false).catch(() => {});
+    }
+  }, [user?._id]);
   useEffect(() => {
     const unlock = () => {
       if (!user || !window.AudioContext) return;
@@ -165,10 +178,31 @@ function Runtime() {
           .catch(() => {});
     };
     const notify = (notice) => {
-      dispatch(toast(notice.title));
+      if (notice.kind === "calls") return;
+      if (
+        !document.hidden &&
+        notice.link &&
+        locationPath.current === notice.link
+      )
+        return;
+      if (document.hidden && !hasActivePushSubscription()) {
+        showLocalNotification(notice.title, {
+          body: notice.body,
+          tag: notice.link || "kit-notice",
+          renotify: true,
+          data: { link: notice.link || "/app/chats" },
+        });
+      }
+      dispatch(
+        toast({
+          title: notice.title,
+          body: notice.body,
+          link: notice.link,
+          kind: notice.kind,
+        }),
+      );
       const context = audio.current;
       if (
-        notice.kind !== "calls" &&
         store.getState().user?.notifications?.sounds &&
         context?.state === "running"
       ) {

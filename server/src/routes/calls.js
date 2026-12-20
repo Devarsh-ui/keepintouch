@@ -29,16 +29,50 @@ async function end(call, status) {
     { status, endedAt: new Date() },
     { returnDocument: "after" },
   );
-  if (!row) return;
   clearTimeout(timeouts.get(call.id));
   timeouts.delete(call.id);
   participants.delete(call.id);
-  for (const id of [String(row.caller), String(row.recipient)])
-    if (active.get(id) === row.id) active.delete(id);
+  const cleanupRow = row || call;
+  for (const id of [String(cleanupRow.caller), String(cleanupRow.recipient)])
+    if (active.get(id) === call.id) active.delete(id);
+  if (!row) return;
   emitCall(row, "call:end", row);
   emitCall(row, "call:history", row);
   if (status === "missed")
-    await notify(row.recipient, "calls", "Missed call", "/app/calls");
+    await notify(row.recipient, "calls", "Missed call", `/app/chats/${row.conversation}`);
+}
+async function clearIfStale(userId) {
+  const id = active.get(userId);
+  if (!id || id === "pending") return;
+  const existing = await Call.findById(id);
+  if (!existing || !["ringing", "answered"].includes(existing.status)) {
+    clearTimeout(timeouts.get(id));
+    timeouts.delete(id);
+    participants.delete(id);
+    active.delete(userId);
+    if (existing) {
+      for (const participant of [
+        String(existing.caller),
+        String(existing.recipient),
+      ])
+        if (active.get(participant) === id) active.delete(participant);
+    }
+    return;
+  }
+  if (
+    existing.status === "ringing" &&
+    Date.now() - existing.createdAt.getTime() > 40_000
+  ) {
+    await end(existing, "missed");
+    return;
+  }
+  if (
+    existing.status === "answered" &&
+    !userOnline(String(existing.caller)) &&
+    !userOnline(String(existing.recipient))
+  ) {
+    await end(existing, "completed");
+  }
 }
 callRouter.get("/ice", (req, res) => {
   const servers = env.STUN_URLS.split(",")
@@ -78,6 +112,27 @@ callRouter.get("/", async (req, res) => {
     ),
   );
 });
+callRouter.post("/:id/:action", async (req, res) => {
+  const id = objectId.parse(req.params.id);
+  const action = z.enum(["end", "reject"]).parse(req.params.action);
+  const call = await Call.findOne({
+    _id: id,
+    $or: [{ caller: req.user.id }, { recipient: req.user.id }],
+    status: { $in: ["ringing", "answered"] },
+  });
+  if (call) {
+    const caller = String(call.caller) === req.user.id;
+    const nextStatus =
+      call.status === "answered"
+        ? "completed"
+        : caller
+          ? "cancelled"
+          : "rejected";
+    if (action === "end" || call.status === "ringing")
+      await end(call, nextStatus);
+  }
+  res.json({ success: true });
+});
 export async function callStart(user, socket, input) {
   const data = z
     .object({ conversation: objectId, type: z.enum(["voice", "video"]) })
@@ -98,6 +153,7 @@ export async function callStart(user, socket, input) {
   const recipient = String(other?.user);
   if (!(await allowed(user.id, recipient, "calls")))
     fail(403, "Calling unavailable");
+  await Promise.all([clearIfStale(user.id), clearIfStale(recipient)]);
   if (active.has(user.id) || active.has(recipient)) fail(409, "User is busy");
   active.set(user.id, "pending");
   active.set(recipient, "pending");
@@ -131,7 +187,8 @@ export async function callStart(user, socket, input) {
     recipient,
     "calls",
     `Incoming ${call.type} call from ${user.name}`,
-    "/app/calls",
+    `/app/chats/${conversation.id}`,
+    "Tap to answer",
   ).catch(() => {});
   return { ...call.toObject(), recipientReachable: userOnline(recipient) };
 }
@@ -171,11 +228,22 @@ export async function callEvent(user, socket, event, input) {
     sessions.recipient = sessionId;
     clearTimeout(timeouts.get(call.id));
     timeouts.delete(call.id);
+    const callerUser = await User.findById(call.caller).select("name avatar");
     emitSession(sessions.caller, "call:accepted", accepted);
     emitSession(sessions.recipient, "call:accepted", accepted);
     emitCall(accepted, "call:history", accepted);
-    emitOtherSessions(call.recipient, sessionId, "call:end", accepted);
+    emitOtherSessions(call.recipient, sessionId, "call:other-device", {
+      ...accepted.toObject(),
+      peer: callerUser
+        ? { _id: callerUser.id, name: callerUser.name, avatar: callerUser.avatar }
+        : undefined,
+    });
     return accepted;
+  }
+  if (event === "rejoin") {
+    if (caller || call.status !== "answered") fail(403, "Call unavailable");
+    emitSession(sessions.caller, "call:rejoin", { id: call.id });
+    return { success: true };
   }
   if (event === "end" || event === "reject") {
     await end(
@@ -221,11 +289,50 @@ export async function disconnectCalls(user) {
 }
 export async function restoreIncomingCall(user, socket) {
   const id = active.get(user);
-  if (!id || id === "pending") return;
-  const call = await Call.findOne({ _id: id, recipient: user, status: "ringing" });
+  if (!id || id === "pending" || !socket.connected) return;
+  const call = await Call.findOne({
+    _id: id,
+    $or: [{ caller: user }, { recipient: user }],
+    status: { $in: ["ringing", "answered"] },
+  });
   if (!call || !socket.connected) return;
-  const caller = await User.findById(call.caller).select("name");
-  if (caller && socket.connected) socket.emit("call:incoming", { ...call.toObject(), peer: { _id: caller.id, name: caller.name } });
+  const isCaller = String(call.caller) === user;
+  const otherId = isCaller ? call.recipient : call.caller;
+  const other = await User.findById(otherId).select("name avatar");
+  const peer = other
+    ? { _id: other.id, name: other.name, avatar: other.avatar }
+    : undefined;
+  const sessions = participants.get(call.id);
+  const sessionId = socket.data.auth.session.id;
+  if (call.status === "ringing") {
+    if (!isCaller) {
+      socket.emit("call:incoming", { ...call.toObject(), peer });
+    } else if (sessions?.caller === sessionId) {
+      socket.emit("call:restore", {
+        ...call.toObject(),
+        direction: "outgoing",
+        peer,
+        recipientReachable: userOnline(String(call.recipient)),
+      });
+    }
+    return;
+  }
+  const activeOnThisDevice = isCaller
+    ? sessions?.caller === sessionId
+    : !sessions?.recipient || sessions.recipient === sessionId;
+  if (activeOnThisDevice) {
+    socket.emit("call:restore", {
+      ...call.toObject(),
+      direction: isCaller ? "outgoing" : "incoming",
+      peer,
+      activeOnThisDevice: true,
+    });
+  } else if (!isCaller) {
+    socket.emit("call:other-device", {
+      ...call.toObject(),
+      peer,
+    });
+  }
 }
 export async function notifyCallUnreachable(user) {
   const id = active.get(user);

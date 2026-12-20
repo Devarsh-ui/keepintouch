@@ -27,7 +27,11 @@ const slice = createSlice({
       state.theme = action.payload;
     },
     toast(state, action) {
-      state.toast = action.payload;
+      state.toast = action.payload
+        ? typeof action.payload === "string"
+          ? { title: action.payload }
+          : action.payload
+        : null;
     },
     settings(state, action) {
       state.settings = action.payload;

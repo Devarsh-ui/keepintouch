@@ -59,7 +59,16 @@ export async function notify(user, kind, title, link, body = "") {
       try {
         await webpush.sendNotification(
           subscription.toObject(),
-          JSON.stringify({ title, body: notice.body, link }),
+          JSON.stringify({
+            title,
+            body: kind === "calls" ? body : notice.body,
+            link,
+            kind,
+          }),
+          {
+            TTL: kind === "calls" ? 60 : 86400,
+            urgency: kind === "calls" ? "high" : "normal",
+          },
         );
       } catch (error) {
         if ([404, 410].includes(error.statusCode))

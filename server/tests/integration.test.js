@@ -283,7 +283,7 @@ test(
       sockets.push(illegal);
       await new Promise((resolve) => illegal.once("connect_error", resolve));
       assert.equal(illegal.connected, false);
-      const sa = await socket(aToken);
+      let sa = await socket(aToken);
       let sb = await socket(bToken);
       const incoming = new Promise((resolve) => sb.once("message", resolve));
       const payload = {
@@ -521,15 +521,63 @@ test(
         (await req("get", "/calls", undefined, aToken)).data[0].status,
         "rejected",
       );
+      const bLogin2 = await req("post", "/auth/login", {
+        identifier: bob.username,
+        password: "ValidPass123!",
+      });
+      assert.equal(bLogin2.status, 200);
+      const sb2 = await socket(bLogin2.data.accessToken);
+      const videoOtherDevice = new Promise((resolve) =>
+        sb2.once("call:other-device", resolve),
+      );
+      const videoIncoming1 = new Promise((resolve) =>
+        sb.once("call:incoming", resolve),
+      );
+      const videoIncoming2 = new Promise((resolve) =>
+        sb2.once("call:incoming", resolve),
+      );
       const video = await event(sa, "call:start", {
         conversation: id,
         type: "video",
       });
       assert.ok(video.data);
+      assert.equal((await videoIncoming1)._id, video.data._id);
+      assert.equal((await videoIncoming2)._id, video.data._id);
       assert.equal(
         (await event(sb, "call:accept", { id: video.data._id })).error,
         undefined,
       );
+      assert.equal((await videoOtherDevice)._id, video.data._id);
+      const callerDropped = new Promise((resolve) =>
+        realtime.sockets.sockets.get(sa.id).once("disconnect", resolve),
+      );
+      sa.disconnect();
+      await callerDropped;
+      let restoredCall;
+      const restorePromise = new Promise((resolve) => {
+        restoredCall = resolve;
+      });
+      const saRestored = connectSocket(origin, {
+        transports: ["websocket"],
+        auth: { token: aToken },
+        reconnection: false,
+      });
+      sockets.push(saRestored);
+      saRestored.on("call:restore", restoredCall);
+      await new Promise((resolve, reject) => {
+        saRestored.once("connect", resolve);
+        saRestored.once("connect_error", reject);
+      });
+      sa = saRestored;
+      assert.equal((await restorePromise)._id, video.data._id);
+      const rejoinNotice = new Promise((resolve) =>
+        saRestored.once("call:rejoin", resolve),
+      );
+      assert.equal(
+        (await event(sb, "call:rejoin", { id: video.data._id })).error,
+        undefined,
+      );
+      assert.equal((await rejoinNotice).id, video.data._id);
       const activeTimeline = await req(
         "get",
         `/chat/${id}/messages`,
@@ -546,7 +594,7 @@ test(
       );
       assert.equal(
         (
-          await event(sa, "call:offer", {
+          await event(saRestored, "call:offer", {
             id: video.data._id,
             signal: { type: "offer", sdp: "v=0" },
           })
@@ -555,7 +603,7 @@ test(
       );
       assert.equal((await offerEvent).signal.type, "offer");
       const answerEvent = new Promise((resolve) =>
-        sa.once("call:answer", resolve),
+        saRestored.once("call:answer", resolve),
       );
       assert.equal(
         (
@@ -568,9 +616,10 @@ test(
       );
       assert.equal((await answerEvent).signal.type, "answer");
       assert.equal(
-        (await event(sa, "call:end", { id: video.data._id })).error,
+        (await event(saRestored, "call:end", { id: video.data._id })).error,
         undefined,
       );
+      sb2.disconnect();
       const callTimeline = await req(
         "get",
         `/chat/${id}/messages`,

@@ -22,21 +22,54 @@ self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
 self.addEventListener("push", (event) => {
-  const { title, body, link } = event.data?.json() || {};
+  const { title, body, link, kind } = event.data?.json() || {};
+  const target =
+    typeof link === "string" && link.startsWith("/app/") ? link : "/app/chats";
   event.waitUntil(
-    self.registration.showNotification(title || "Keep in Touch", {
-      body,
-      icon: "/icon-192.png",
-      data: {
-        link:
-          typeof link === "string" && link.startsWith("/app/")
-            ? link
-            : "/app/chats",
-      },
-    }),
+    (async () => {
+      const clients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+      if (
+        kind !== "calls" &&
+        clients.some(
+          (client) =>
+            client.visibilityState === "visible" &&
+            new URL(client.url).pathname === target,
+        )
+      )
+        return;
+      await self.registration.showNotification(title || "Keep in Touch", {
+        body,
+        icon: "/icon-192.png",
+        badge: "/icon-192.png",
+        tag: kind === "calls" ? "kit-call" : target,
+        renotify: true,
+        requireInteraction: kind === "calls",
+        vibrate:
+          kind === "calls" ? [300, 150, 300, 150, 300] : [120, 60, 120],
+        data: { link: target },
+      });
+    })(),
   );
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow(event.notification.data.link));
+  const target = event.notification.data?.link || "/app/chats";
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+      for (const client of clients) {
+        if (new URL(client.url).origin === self.location.origin) {
+          if (client.navigate) await client.navigate(target).catch(() => {});
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow(target);
+    })(),
+  );
 });

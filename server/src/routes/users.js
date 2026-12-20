@@ -476,7 +476,7 @@ userRouter.post("/notifications/read", async (req, res) => {
   res.json({ success: true });
 });
 userRouter.get("/push-key", (req, res) =>
-  res.json({ key: env.VAPID_PUBLIC_KEY }),
+  res.json({ key: env.VAPID_PUBLIC_KEY.trim() }),
 );
 userRouter.post("/push", async (req, res) => {
   const subscription = z
@@ -485,7 +485,7 @@ userRouter.post("/push", async (req, res) => {
         .string()
         .url()
         .refine((value) =>
-          /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[^/]+\.notify\.windows\.com|web\.push\.apple\.com)\//.test(
+          /^https:\/\/(fcm\.googleapis\.com|(?:updates\.)?push\.services\.mozilla\.com|[^/]+\.notify\.windows\.com|(?:[^/]+\.)?push\.apple\.com)\//.test(
             value,
           ),
         ),
@@ -500,5 +500,13 @@ userRouter.post("/push", async (req, res) => {
     { ...subscription, user: req.user.id, session: req.session.id },
     { upsert: true },
   );
+  res.json({ success: true });
+});
+userRouter.delete("/push", async (req, res) => {
+  const endpoint = z.string().url().optional().parse(req.body?.endpoint);
+  await PushSubscription.deleteMany({
+    user: req.user.id,
+    ...(endpoint ? { endpoint } : { session: req.session.id }),
+  });
   res.json({ success: true });
 });

@@ -109,7 +109,16 @@ export function attachSockets(server) {
       });
     });
     handler("call:start", (user, data) => callStart(user, socket, data));
-    for (const event of ["alerting", "accept", "reject", "end", "offer", "answer", "ice"])
+    for (const event of [
+      "alerting",
+      "accept",
+      "reject",
+      "end",
+      "rejoin",
+      "offer",
+      "answer",
+      "ice",
+    ])
       handler(`call:${event}`, (user, data) =>
         callEvent(user, socket, event, data),
       );
@@ -130,7 +139,7 @@ export function attachSockets(server) {
       setTimeout(() => {
         if (!io.sockets.adapter.rooms.get(`user:${userId}`)?.size)
           disconnectCalls(userId).catch(() => {});
-      }, 8000);
+      }, 15000);
     });
   });
   return io;

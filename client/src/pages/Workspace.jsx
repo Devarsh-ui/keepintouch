@@ -37,6 +37,12 @@ import { useData, action } from "../hooks/useData";
 import { useCalls } from "../components/Calls";
 import { playCallTone, ringtones } from "../services/callAudio";
 import {
+  disablePushSubscription,
+  isBrowserNotificationsEnabled,
+  notificationSupported,
+  syncPushSubscription,
+} from "../services/push";
+import {
   clearSession,
   profile,
   request,
@@ -56,6 +62,28 @@ const items = [
 export function WorkspaceLayout() {
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
+  const [askPush, setAskPush] = useState(
+    () =>
+      notificationSupported() &&
+      Notification.permission === "default" &&
+      !localStorage.getItem("kit-push-dismissed"),
+  );
+  async function turnOnPush() {
+    try {
+      const result = await syncPushSubscription(true);
+      setAskPush(false);
+      store.dispatch(
+        toast(
+          result.mode === "push"
+            ? "Push notifications enabled for messages and calls"
+            : "Browser notifications enabled",
+        ),
+      );
+    } catch (err) {
+      if (Notification.permission === "denied") setAskPush(false);
+      showError(err);
+    }
+  }
   return (
     <div className="workspace">
       <aside className="app-rail">
@@ -98,6 +126,34 @@ export function WorkspaceLayout() {
         </Link>
       </header>
       <main className="workspace-main">
+        {askPush && (
+          <div className="push-prompt" role="region" aria-label="Notifications">
+            <span>
+              Turn on notifications for incoming messages and calls even when
+              the app is closed.
+            </span>
+            <div className="push-prompt-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={turnOnPush}
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Dismiss notification prompt"
+                onClick={() => {
+                  localStorage.setItem("kit-push-dismissed", "1");
+                  setAskPush(false);
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
         <Outlet />
       </main>
     </div>
@@ -385,7 +441,13 @@ export function CallHistory() {
   useEffect(() => {
     const reload = () => data.reload();
     socket.on("call:end", reload);
-    return () => socket.off("call:end", reload);
+    socket.on("call:accepted", reload);
+    socket.on("call:history", reload);
+    return () => {
+      socket.off("call:end", reload);
+      socket.off("call:accepted", reload);
+      socket.off("call:history", reload);
+    };
   }, []);
   return (
     <div className="workspace-page">
@@ -595,32 +657,31 @@ export function UserSettings() {
       showError(err);
     }
   }
+  const [pushNotice, setPushNotice] = useState("");
+  const [pushEnabled, setPushEnabled] = useState(isBrowserNotificationsEnabled);
   async function enablePush() {
     try {
-      if (!("serviceWorker" in navigator) || !("PushManager" in window))
-        throw new Error("Push is unavailable in this browser");
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted")
-        throw new Error("Notification permission was not granted");
-      const { key } = await request("get", "/users/push-key");
-      if (!key)
-        throw new Error("Push notifications are not configured on this server");
-      const bytes = Uint8Array.from(
-        atob(
-          key.replace(/-/g, "+").replace(/_/g, "/") +
-            "=".repeat((4 - (key.length % 4)) % 4),
+      const result = await syncPushSubscription(true);
+      setPushEnabled(isBrowserNotificationsEnabled());
+      setPushNotice(result.reason || "");
+      store.dispatch(
+        toast(
+          result.mode === "push"
+            ? "Push notifications enabled"
+            : "Browser notifications enabled",
         ),
-        (value) => value.charCodeAt(0),
       );
-      const registration = await navigator.serviceWorker.ready;
-      const subscription =
-        (await registration.pushManager.getSubscription()) ||
-        (await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: bytes,
-        }));
-      await request("post", "/users/push", subscription.toJSON());
-      store.dispatch(toast("Push notifications enabled"));
+    } catch (err) {
+      setPushEnabled(isBrowserNotificationsEnabled());
+      showError(err);
+    }
+  }
+  async function disablePush() {
+    try {
+      await disablePushSubscription();
+      setPushEnabled(false);
+      setPushNotice("");
+      store.dispatch(toast("Browser notifications disabled"));
     } catch (err) {
       showError(err);
     }
@@ -719,9 +780,16 @@ export function UserSettings() {
               </div>
               <label className="setting-row"><div><strong>Call sound volume</strong><p>{ringVolume}%</p></div><input aria-label="Call sound volume" type="range" min="0" max="100" step="5" value={ringVolume} onChange={event=>setRingVolume(Number(event.target.value))} onPointerUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onKeyUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onBlur={()=>{if(ringVolume !== (user.notifications.ringtoneVolume ?? 65))save({notifications:{ringtoneVolume:ringVolume}});}}/></label>
               <label className="setting-row"><div><strong>Outgoing and connection sounds</strong><p>Ringback, waiting for a connection, and the answer chime.</p></div><span className="form-check form-switch"><input className="form-check-input" type="checkbox" role="switch" checked={user.notifications.callTones !== false} onChange={event=>save({notifications:{callTones:event.target.checked}})} /></span></label>
-              <button className="btn btn-primary mt-3" onClick={enablePush}>
-                Enable browser notifications
-              </button>
+              {pushEnabled ? (
+                <button className="btn btn-outline mt-3" onClick={disablePush}>
+                  Disable browser notifications
+                </button>
+              ) : (
+                <button className="btn btn-primary mt-3" onClick={enablePush}>
+                  Enable browser notifications
+                </button>
+              )}
+              {pushNotice && <p className="muted mt-2">{pushNotice}</p>}
             </>
           )}
           {tab === "security" && (
