@@ -127,7 +127,10 @@ export function recent(req) {
 }
 export const pair = (a, b) => [String(a), String(b)].sort().join(":");
 export function allowedOrigin(origin) {
-  if (!origin || origin === env.CLIENT_URL) return true;
+  if (!origin) return true;
+  try {
+    if (origin === new URL(env.CLIENT_URL).origin) return true;
+  } catch {}
   if (env.NODE_ENV === "development") {
     try {
       const { protocol, hostname } = new URL(origin);

@@ -50,10 +50,13 @@ const accountLoginLimiter = rateLimit({
       ? hash(req.body.identifier.trim().toLowerCase())
       : "invalid-identifier",
 });
+const crossSite =
+  env.NODE_ENV === "production" &&
+  new URL(env.CLIENT_URL).origin !== new URL(env.SERVER_URL).origin;
 const cookie = {
   httpOnly: true,
   secure: env.NODE_ENV === "production",
-  sameSite: "strict",
+  sameSite: crossSite ? "none" : "strict",
   path: "/api/auth",
 };
 const otp = z.string().regex(/^\d{6}$/);

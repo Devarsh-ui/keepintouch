@@ -36,8 +36,15 @@ const slice = createSlice({
 });
 export const { session, profile, theme, toast, settings } = slice.actions;
 export const store = configureStore({ reducer: slice.reducer });
-export const api = axios.create({ baseURL: "/api", withCredentials: true });
-export const socket = io({
+const API_ORIGIN = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const SOCKET_ORIGIN = (
+  import.meta.env.VITE_SOCKET_URL || API_ORIGIN
+).replace(/\/+$/, "");
+export const api = axios.create({
+  baseURL: `${API_ORIGIN}/api`,
+  withCredentials: true,
+});
+export const socket = io(SOCKET_ORIGIN || undefined, {
   autoConnect: false,
   transports: ["websocket", "polling"],
   auth: (cb) => cb({ token: store.getState().token }),

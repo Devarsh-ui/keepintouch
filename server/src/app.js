@@ -3,6 +3,7 @@ import helmet from "helmet";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import { rateLimit } from "express-rate-limit";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { env } from "./config.js";
@@ -129,16 +130,18 @@ app.use("/api", (req, res) =>
 );
 if (env.NODE_ENV === "production") {
   const dist = fileURLToPath(new URL("../../client/dist", import.meta.url));
-  app.use(express.static(dist));
-  app.get(/.*/, (req, res) => {
-    if (
-      /^\/(app|admin|login|register|verify|forgot|reset|invite)(\/|$)/.test(
-        req.path,
+  if (fs.existsSync(path.join(dist, "index.html"))) {
+    app.use(express.static(dist));
+    app.get(/.*/, (req, res) => {
+      if (
+        /^\/(app|admin|login|register|verify|forgot|reset|invite)(\/|$)/.test(
+          req.path,
+        )
       )
-    )
-      res.set("X-Robots-Tag", "noindex, nofollow");
-    res.sendFile(path.join(dist, "index.html"));
-  });
+        res.set("X-Robots-Tag", "noindex, nofollow");
+      res.sendFile(path.join(dist, "index.html"));
+    });
+  }
 }
 app.use(errorHandler);
 export default app;
