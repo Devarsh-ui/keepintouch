@@ -23,9 +23,13 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Trash2,
+  Upload,
   Users,
   UserRound,
   Megaphone,
+  Plus,
+  X,
 } from "lucide-react";
 import {
   Brand,
@@ -238,11 +242,14 @@ const settingDefaults = {
     name: "Keep in Touch",
     tagline: "Stay close, no matter the distance.",
     support: "",
+    logo: "",
+    favicon: "",
   },
   home: {
     headline: "Life feels better when we stay close.",
     description:
       "Share moments, start conversations and be there for the people who matter.",
+    callToAction: "Don't let distance get in the way.",
   },
   features: {
     title: "A better way to keep in touch",
@@ -252,6 +259,7 @@ const settingDefaults = {
     description: "Keep in Touch is an independent communication platform.",
     mission: "Make meaningful communication accessible.",
     vision: "A connected world.",
+    future: "Keep building on a dependable communication foundation.",
   },
   footer: "",
   faq: [
@@ -261,8 +269,15 @@ const settingDefaults = {
     },
   ],
   announcement: "",
-  metadata: { description: "Stay close, no matter the distance." },
+  metadata: {
+    title: "Stay close, no matter the distance",
+    description: "Stay close, no matter the distance.",
+  },
   maintenance: { enabled: false, message: "" },
+  registration: true,
+  calling: true,
+  invitation: true,
+  reporting: true,
   uploads: {
     maxMB: 50,
     types: [
@@ -286,12 +301,605 @@ const settingDefaults = {
     ],
   },
 };
+function PlatformSettings() {
+  const settingsData = useData("/admin/settings", {});
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState("");
+  const [uploadingAsset, setUploadingAsset] = useState("");
+  const merged = {
+    ...settingDefaults,
+    ...settingsData.data,
+    brand: { ...settingDefaults.brand, ...(settingsData.data?.brand || {}) },
+    home: { ...settingDefaults.home, ...(settingsData.data?.home || {}) },
+    features: {
+      ...settingDefaults.features,
+      ...(settingsData.data?.features || {}),
+    },
+    about: { ...settingDefaults.about, ...(settingsData.data?.about || {}) },
+    metadata: {
+      ...settingDefaults.metadata,
+      ...(settingsData.data?.metadata || {}),
+    },
+    maintenance: {
+      ...settingDefaults.maintenance,
+      ...(settingsData.data?.maintenance || {}),
+    },
+    uploads: {
+      ...settingDefaults.uploads,
+      ...(settingsData.data?.uploads || {}),
+    },
+    faq: Array.isArray(settingsData.data?.faq)
+      ? settingsData.data.faq
+      : settingDefaults.faq,
+  };
+  const state = form || merged;
+  const setSection = (key, patch) =>
+    setForm((old) => ({
+      ...(old || merged),
+      [key]:
+        typeof patch === "object" && patch !== null && !Array.isArray(patch)
+          ? { ...(old || merged)[key], ...patch }
+          : patch,
+    }));
+  async function saveKey(key, overrideValue) {
+    setSaving(key);
+    try {
+      const value = overrideValue !== undefined ? overrideValue : state[key];
+      await request("put", `/admin/settings/${key}`, { value });
+      store.dispatch(updateSettings(await request("get", "/public/settings")));
+      await settingsData.reload();
+      setForm(null);
+      store.dispatch(toast(`Saved ${key} settings`));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setSaving("");
+    }
+  }
+  async function uploadBrandAsset(kind, file) {
+    if (!file) return;
+    setUploadingAsset(kind);
+    try {
+      const body = new FormData();
+      body.append("kind", kind);
+      body.append("file", file);
+      const res = await request("post", "/admin/brand/asset", body);
+      setSection("brand", res.brand);
+      store.dispatch(updateSettings(await request("get", "/public/settings")));
+      await settingsData.reload();
+      store.dispatch(toast(`Updated ${kind}`));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setUploadingAsset("");
+    }
+  }
+  if (settingsData.loading && !Object.keys(settingsData.data || {}).length)
+    return <Busy />;
+  return (
+    <div className="admin-page">
+      <header className="section-heading">
+        <div>
+          <h1>Platform & website settings</h1>
+          <p>
+            Customize your brand, logo, maintenance mode, homepage copy, and
+            platform controls.
+          </p>
+        </div>
+      </header>
+      <div className="admin-settings-grid">
+        <section className="workspace-card">
+          <h2>Brand & logo</h2>
+          <div className="brand-asset-row">
+            <div className="brand-preview-box">
+              <img src={state.brand.logo || "/mark.svg"} alt="Brand logo" />
+            </div>
+            <div className="flex-grow-1">
+              <strong>Website logo</strong>
+              <p className="muted mb-2">PNG, JPG, WebP, or GIF (max 2 MB).</p>
+              <div className="button-row mt-0">
+                <label className="btn btn-outline btn-sm">
+                  <Upload size={14} />{" "}
+                  {uploadingAsset === "logo" ? "Uploading…" : "Upload logo"}
+                  <input
+                    type="file"
+                    hidden
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    disabled={Boolean(uploadingAsset)}
+                    onChange={(event) => {
+                      uploadBrandAsset("logo", event.target.files[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                {state.brand.logo && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() =>
+                      saveKey("brand", { ...state.brand, logo: "" })
+                    }
+                  >
+                    Reset default
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="brand-asset-row">
+            <div className="brand-preview-box small">
+              <img
+                src={state.brand.favicon || "/mark.svg"}
+                alt="Brand favicon"
+              />
+            </div>
+            <div className="flex-grow-1">
+              <strong>Browser tab favicon</strong>
+              <div className="button-row mt-1">
+                <label className="btn btn-outline btn-sm">
+                  <Upload size={14} />{" "}
+                  {uploadingAsset === "favicon"
+                    ? "Uploading…"
+                    : "Upload favicon"}
+                  <input
+                    type="file"
+                    hidden
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    disabled={Boolean(uploadingAsset)}
+                    onChange={(event) => {
+                      uploadBrandAsset("favicon", event.target.files[0]);
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                {state.brand.favicon && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() =>
+                      saveKey("brand", { ...state.brand, favicon: "" })
+                    }
+                  >
+                    Reset default
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <Field
+            label="Platform / website name"
+            value={state.brand.name}
+            onChange={(event) =>
+              setSection("brand", { name: event.target.value })
+            }
+          />
+          <Field
+            label="Tagline"
+            value={state.brand.tagline}
+            onChange={(event) =>
+              setSection("brand", { tagline: event.target.value })
+            }
+          />
+          <Field
+            label="Support email"
+            type="email"
+            value={state.brand.support}
+            onChange={(event) =>
+              setSection("brand", { support: event.target.value })
+            }
+          />
+          <Field
+            label="Logo image URL (optional)"
+            value={state.brand.logo || ""}
+            placeholder="/mark.svg or https://..."
+            onChange={(event) =>
+              setSection("brand", { logo: event.target.value })
+            }
+          />
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving === "brand"}
+            onClick={() => saveKey("brand")}
+          >
+            {saving === "brand" ? "Saving…" : "Save brand"}
+          </button>
+        </section>
+
+        <section className="workspace-card">
+          <h2>Maintenance & feature switches</h2>
+          <label className="setting-row">
+            <div>
+              <strong>Maintenance mode</strong>
+              <p>
+                Temporarily lock the workspace for non-admin users and show a
+                notice.
+              </p>
+            </div>
+            <span className="form-check form-switch">
+              <input
+                className="form-check-input"
+                type="checkbox"
+                role="switch"
+                checked={Boolean(state.maintenance.enabled)}
+                onChange={(event) =>
+                  setSection("maintenance", { enabled: event.target.checked })
+                }
+              />
+            </span>
+          </label>
+          <Field label="Maintenance notice message">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.maintenance.message}
+              placeholder="Keep in Touch is undergoing scheduled maintenance."
+              onChange={(event) =>
+                setSection("maintenance", { message: event.target.value })
+              }
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary mb-3"
+            disabled={saving === "maintenance"}
+            onClick={() => saveKey("maintenance")}
+          >
+            {saving === "maintenance" ? "Saving…" : "Save maintenance"}
+          </button>
+
+          {[
+            [
+              "registration",
+              "User registration",
+              "Allow new accounts to register.",
+            ],
+            [
+              "calling",
+              "Voice & video calling",
+              "Allow users to place 1-to-1 calls.",
+            ],
+            [
+              "invitation",
+              "Invitation links",
+              "Allow creating friend and group invite links.",
+            ],
+            [
+              "reporting",
+              "Abuse reporting",
+              "Allow users to submit message and user reports.",
+            ],
+          ].map(([settingKey, label, hint]) => (
+            <label className="setting-row" key={settingKey}>
+              <div>
+                <strong>{label}</strong>
+                <p>{hint}</p>
+              </div>
+              <span className="form-check form-switch">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  role="switch"
+                  checked={state[settingKey] !== false}
+                  disabled={saving === settingKey}
+                  onChange={(event) =>
+                    saveKey(settingKey, event.target.checked)
+                  }
+                />
+              </span>
+            </label>
+          ))}
+        </section>
+
+        <section className="workspace-card">
+          <h2>Announcement banner & SEO</h2>
+          <Field label="Public site announcement (leave blank to hide)">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.announcement || ""}
+              onChange={(event) =>
+                setSection("announcement", event.target.value)
+              }
+            />
+          </Field>
+          <div className="button-row mb-3">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={saving === "announcement"}
+              onClick={() => saveKey("announcement")}
+            >
+              {saving === "announcement" ? "Publishing…" : "Save announcement"}
+            </button>
+            {state.announcement && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => saveKey("announcement", "")}
+              >
+                Clear banner
+              </button>
+            )}
+          </div>
+          <Field
+            label="Homepage browser title"
+            value={state.metadata.title || ""}
+            onChange={(event) =>
+              setSection("metadata", { title: event.target.value })
+            }
+          />
+          <Field label="SEO meta description">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.metadata.description || ""}
+              onChange={(event) =>
+                setSection("metadata", { description: event.target.value })
+              }
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving === "metadata"}
+            onClick={() => saveKey("metadata")}
+          >
+            {saving === "metadata" ? "Saving…" : "Save SEO"}
+          </button>
+        </section>
+
+        <section className="workspace-card">
+          <h2>Homepage & public pages</h2>
+          <Field
+            label="Hero headline"
+            value={state.home.headline}
+            onChange={(event) =>
+              setSection("home", { headline: event.target.value })
+            }
+          />
+          <Field label="Hero description">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.home.description}
+              onChange={(event) =>
+                setSection("home", { description: event.target.value })
+              }
+            />
+          </Field>
+          <Field
+            label="Bottom CTA headline"
+            value={state.home.callToAction || ""}
+            onChange={(event) =>
+              setSection("home", { callToAction: event.target.value })
+            }
+          />
+          <button
+            type="button"
+            className="btn btn-primary mb-3"
+            disabled={saving === "home"}
+            onClick={() => saveKey("home")}
+          >
+            {saving === "home" ? "Saving…" : "Save homepage"}
+          </button>
+          <Field
+            label="Features page title"
+            value={state.features.title}
+            onChange={(event) =>
+              setSection("features", { title: event.target.value })
+            }
+          />
+          <Field label="Features page description">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.features.description}
+              onChange={(event) =>
+                setSection("features", { description: event.target.value })
+              }
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-outline mb-3"
+            disabled={saving === "features"}
+            onClick={() => saveKey("features")}
+          >
+            Save features copy
+          </button>
+          <Field label="Footer extra note">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.footer || ""}
+              onChange={(event) => setSection("footer", event.target.value)}
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={saving === "footer"}
+            onClick={() => saveKey("footer")}
+          >
+            Save footer
+          </button>
+        </section>
+
+        <section className="workspace-card">
+          <h2>About page</h2>
+          <Field label="Overview">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.about.description}
+              onChange={(event) =>
+                setSection("about", { description: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="Our mission">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.about.mission}
+              onChange={(event) =>
+                setSection("about", { mission: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="Our vision">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.about.vision}
+              onChange={(event) =>
+                setSection("about", { vision: event.target.value })
+              }
+            />
+          </Field>
+          <Field label="Future direction">
+            <textarea
+              className="form-control"
+              rows={2}
+              value={state.about.future || ""}
+              onChange={(event) =>
+                setSection("about", { future: event.target.value })
+              }
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving === "about"}
+            onClick={() => saveKey("about")}
+          >
+            {saving === "about" ? "Saving…" : "Save about page"}
+          </button>
+        </section>
+
+        <section className="workspace-card">
+          <h2>FAQ & upload limits</h2>
+          <div className="admin-faq-list">
+            {state.faq.map((item, idx) => (
+              <div className="admin-faq-item" key={idx}>
+                <div className="d-flex justify-content-between align-items-center mb-1">
+                  <strong>Question {idx + 1}</strong>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Remove FAQ"
+                    onClick={() =>
+                      setSection(
+                        "faq",
+                        state.faq.filter((_, i) => i !== idx),
+                      )
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                <input
+                  className="form-control mb-2"
+                  placeholder="Question"
+                  value={item.question}
+                  onChange={(event) =>
+                    setSection(
+                      "faq",
+                      state.faq.map((row, i) =>
+                        i === idx
+                          ? { ...row, question: event.target.value }
+                          : row,
+                      ),
+                    )
+                  }
+                />
+                <textarea
+                  className="form-control"
+                  rows={2}
+                  placeholder="Answer"
+                  value={item.answer}
+                  onChange={(event) =>
+                    setSection(
+                      "faq",
+                      state.faq.map((row, i) =>
+                        i === idx
+                          ? { ...row, answer: event.target.value }
+                          : row,
+                      ),
+                    )
+                  }
+                />
+              </div>
+            ))}
+          </div>
+          <div className="button-row mb-3">
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() =>
+                setSection("faq", [...state.faq, { question: "", answer: "" }])
+              }
+            >
+              <Plus size={14} /> Add question
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={saving === "faq"}
+              onClick={() => saveKey("faq")}
+            >
+              {saving === "faq" ? "Saving…" : "Save FAQ"}
+            </button>
+          </div>
+          <Field
+            label="Max upload size (MB)"
+            type="number"
+            min={1}
+            max={100}
+            value={state.uploads.maxMB}
+            onChange={(event) =>
+              setSection("uploads", {
+                maxMB: Math.max(1, Math.min(100, Number(event.target.value))),
+              })
+            }
+          />
+          <Field label="Allowed file extensions (comma-separated)">
+            <input
+              className="form-control"
+              value={state.uploads.types.join(", ")}
+              onChange={(event) =>
+                setSection("uploads", {
+                  types: event.target.value
+                    .split(",")
+                    .map((item) => item.trim().toLowerCase())
+                    .filter(Boolean)
+                    .slice(0, 25),
+                })
+              }
+            />
+          </Field>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving === "uploads"}
+            onClick={() => saveKey("uploads")}
+          >
+            {saving === "uploads" ? "Saving…" : "Save upload limits"}
+          </button>
+        </section>
+      </div>
+    </div>
+  );
+}
 export function AdminModule() {
   const { module } = useParams();
+  if (module === "settings") return <PlatformSettings />;
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [verified, setVerified] = useState("");
   const [selected, setSelected] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [editor, setEditor] = useState(null);
   const [key, setKey] = useState("brand");
   const path =
@@ -481,28 +1089,39 @@ export function AdminModule() {
                     <td key={field}>{format(field, row[field])}</td>
                   ))}
                   <td>
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => {
-                        if (editTypes.has(module)) {
-                          setKey(row.key || "brand");
-                          setEditor(row);
-                        } else if (module === "users")
-                          request("get", `/admin/users/${row._id}`)
-                            .then((details) =>
-                              setSelected({
-                                ...details.user,
-                                messages: details.messages,
-                                calls: details.calls,
-                              }),
-                            )
-                            .catch(showError);
-                        else setSelected(row);
-                      }}
-                    >
-                      {" "}
-                      {editTypes.has(module) ? "Edit" : "View"}
-                    </button>
+                    <div className="d-flex gap-2">
+                      <button
+                        className="btn btn-outline btn-sm"
+                        onClick={() => {
+                          if (editTypes.has(module)) {
+                            setKey(row.key || "brand");
+                            setEditor(row);
+                          } else if (module === "users")
+                            request("get", `/admin/users/${row._id}`)
+                              .then((details) =>
+                                setSelected({
+                                  ...details.user,
+                                  messages: details.messages,
+                                  calls: details.calls,
+                                }),
+                              )
+                              .catch(showError);
+                          else setSelected(row);
+                        }}
+                      >
+                        {" "}
+                        {editTypes.has(module) ? "Edit" : "View"}
+                      </button>
+                      {module === "users" && row.role !== "admin" && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm danger-text"
+                          onClick={() => setDeleteTarget(row)}
+                        >
+                          <Trash2 size={14} /> Delete
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -615,14 +1234,74 @@ export function AdminModule() {
                   </Field>
                 </>
               )}
-              <button
-                className="btn btn-primary"
-                disabled={module === "users" && selected.role === "admin"}
-              >
-                Save changes
-              </button>
+              <div className="button-row">
+                <button
+                  className="btn btn-primary"
+                  disabled={module === "users" && selected.role === "admin"}
+                >
+                  Save changes
+                </button>
+                {module === "users" && selected.role !== "admin" && (
+                  <button
+                    type="button"
+                    className="btn btn-outline danger-text"
+                    onClick={() => {
+                      const target = selected;
+                      setSelected(null);
+                      setDeleteTarget(target);
+                    }}
+                  >
+                    <Trash2 size={15} /> Permanently delete user
+                  </button>
+                )}
+              </div>
             </form>
           )}
+        </Modal>
+      )}
+      {deleteTarget && (
+        <Modal title="Delete user" close={() => setDeleteTarget(null)}>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const reason = new FormData(event.currentTarget)
+                .get("reason")
+                ?.trim();
+              try {
+                await request("delete", `/admin/users/${deleteTarget._id}`, {
+                  reason: reason || "Removed by administrator",
+                });
+                await data.reload();
+                setDeleteTarget(null);
+                store.dispatch(toast("User deleted"));
+              } catch (err) {
+                showError(err);
+              }
+            }}
+          >
+            <p>
+              Permanently delete <strong>{deleteTarget.name}</strong> (@
+              {deleteTarget.username})? Their sessions, connections, and account
+              record will be removed immediately.
+            </p>
+            <Field
+              label="Reason"
+              name="reason"
+              defaultValue="Removed by administrator"
+              required
+              minLength={3}
+            />
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </button>
+              <button className="btn btn-danger">Permanently delete</button>
+            </div>
+          </form>
         </Modal>
       )}
       {editor && (

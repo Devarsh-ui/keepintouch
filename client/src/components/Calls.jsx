@@ -74,9 +74,22 @@ export function CallsProvider({ children }) {
   const [connection, setConnection] = useState("Connecting");
   const [muted, setMuted] = useState(false);
   const [camera, setCamera] = useState(true);
+  const [switching, setSwitching] = useState(false);
+  const switchingCamera = useRef(false);
+  const facingModeRef = useRef("user");
   const [duration, setDuration] = useState(0);
+  const [dockPos, setDockPos] = useState(null);
+  const dockRef = useRef(null);
+  const dragRef = useRef(null);
   const localVideo = useRef(null);
   const remoteVideo = useRef(null);
+  const wakeLockRef = useRef(null);
+  const renegotiatingRef = useRef(false);
+  const lastRecoveryRef = useRef(0);
+  const mutedRef = useRef(false);
+  const cameraRef = useRef(true);
+  mutedRef.current = muted;
+  cameraRef.current = camera;
   const preferences = user?.notifications || {};
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
@@ -105,16 +118,146 @@ export function CallsProvider({ children }) {
     candidates.current = [];
     setRemoteStream(null);
   }
+  function pipTargetVideo() {
+    const remoteEl = remoteVideo.current;
+    if (
+      remoteEl &&
+      remoteEl.tagName === "VIDEO" &&
+      remoteEl.readyState >= 1 &&
+      remoteEl.videoWidth > 0
+    ) {
+      return remoteEl;
+    }
+    const localEl = localVideo.current;
+    if (localEl && localEl.tagName === "VIDEO" && localEl.readyState >= 1) {
+      return localEl;
+    }
+    return remoteEl?.tagName === "VIDEO" ? remoteEl : localEl;
+  }
+  async function enterSystemPip() {
+    const active = current.current;
+    if (
+      !active ||
+      active.otherDevice ||
+      active.type !== "video" ||
+      active.status !== "answered"
+    ) {
+      return false;
+    }
+    const target = pipTargetVideo();
+    if (!target) return false;
+    if (document.pictureInPictureElement === target) return true;
+    try {
+      if (
+        document.pictureInPictureEnabled &&
+        typeof target.requestPictureInPicture === "function"
+      ) {
+        if (target.paused) await target.play().catch(() => {});
+        await target.requestPictureInPicture();
+        return true;
+      }
+      if (
+        typeof target.webkitSupportsPresentationMode === "function" &&
+        target.webkitSupportsPresentationMode("picture-in-picture")
+      ) {
+        if (target.paused) await target.play().catch(() => {});
+        target.webkitSetPresentationMode("picture-in-picture");
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+  async function exitSystemPip() {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      }
+      const target = pipTargetVideo();
+      if (
+        target?.webkitPresentationMode === "picture-in-picture" &&
+        typeof target.webkitSetPresentationMode === "function"
+      ) {
+        target.webkitSetPresentationMode("inline");
+      }
+    } catch {}
+  }
+  function releaseWakeLock() {
+    const lock = wakeLockRef.current;
+    wakeLockRef.current = null;
+    lock?.release?.().catch(() => {});
+  }
+  async function requestWakeLock() {
+    if (
+      wakeLockRef.current ||
+      document.visibilityState !== "visible" ||
+      !navigator.wakeLock?.request ||
+      !current.current ||
+      current.current.otherDevice
+    ) {
+      return;
+    }
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (!current.current || document.visibilityState !== "visible") {
+        lock.release?.().catch(() => {});
+        return;
+      }
+      wakeLockRef.current = lock;
+      lock.addEventListener?.("release", () => {
+        if (wakeLockRef.current === lock) wakeLockRef.current = null;
+      });
+    } catch {}
+  }
+  function clearMediaSession() {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = "none";
+      navigator.mediaSession.metadata = null;
+    } catch {}
+    for (const action of [
+      "hangup",
+      "togglemicrophone",
+      "togglecamera",
+      "enterpictureinpicture",
+    ]) {
+      try {
+        navigator.mediaSession.setActionHandler(action, null);
+      } catch {}
+    }
+  }
+  function toggleMute() {
+    const nextMuted = !mutedRef.current;
+    local.current
+      ?.getAudioTracks()
+      .forEach((track) => (track.enabled = !nextMuted));
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
+  }
+  function toggleCamera() {
+    const nextCamera = !cameraRef.current;
+    local.current
+      ?.getVideoTracks()
+      .forEach((track) => (track.enabled = nextCamera));
+    cameraRef.current = nextCamera;
+    setCamera(nextCamera);
+  }
   function cleanup(clearStorage = true) {
     resetPeer();
+    releaseWakeLock();
+    clearMediaSession();
+    exitSystemPip();
+    renegotiatingRef.current = false;
+    lastRecoveryRef.current = 0;
     local.current?.getTracks().forEach((track) => track.stop());
     local.current = null;
     setStream(null);
     setMuted(false);
     setCamera(true);
+    facingModeRef.current = "user";
     setDuration(0);
     setConnection("Connecting");
     setMinimized(false);
+    setDockPos(null);
     earlyAvailability.current = null;
     if (clearStorage) update(null);
     else {
@@ -122,15 +265,30 @@ export function CallsProvider({ children }) {
       setCall(null);
     }
   }
+  async function acquireMedia(constraints) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      if (err?.name !== "NotReadableError") throw err;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return navigator.mediaDevices.getUserMedia(constraints);
+    }
+  }
   async function media(type) {
     if (!navigator.mediaDevices?.getUserMedia)
       throw new Error(
         "Microphone or camera access requires a secure (HTTPS or localhost) connection.",
       );
-    return navigator.mediaDevices.getUserMedia({
+    const captured = await acquireMedia({
       audio: true,
-      video: type === "video",
+      video: type === "video" ? { facingMode: "user" } : false,
     });
+    if (type === "video") {
+      const detected = captured.getVideoTracks()[0]?.getSettings?.().facingMode;
+      facingModeRef.current =
+        detected === "environment" ? "environment" : "user";
+    }
+    return captured;
   }
   async function ensureSocket() {
     if (!navigator.onLine) return false;
@@ -186,15 +344,24 @@ export function CallsProvider({ children }) {
       if (current.current?._id !== id) return;
       setConnection(connection.connectionState);
       clearTimeout(disconnectTimer.current);
-      if (connection.connectionState === "disconnected") {
+      if (
+        connection.connectionState === "disconnected" ||
+        connection.connectionState === "failed"
+      ) {
+        if (
+          connection.connectionState === "failed" &&
+          document.visibilityState === "visible" &&
+          navigator.onLine &&
+          socket.connected &&
+          current.current?.status === "answered" &&
+          !current.current.otherDevice
+        ) {
+          renegotiatePeer(current.current).catch(() => {});
+        }
         disconnectTimer.current = setTimeout(() => {
           signalEnd(id, false);
           cleanup();
-        }, 15000);
-      }
-      if (connection.connectionState === "failed") {
-        signalEnd(id, false);
-        cleanup();
+        }, 60000);
       }
     };
     return connection;
@@ -203,6 +370,72 @@ export function CallsProvider({ children }) {
     for (const candidate of candidates.current)
       await connection.addIceCandidate(candidate);
     candidates.current = [];
+  }
+  async function ensureLiveMedia(type, expectedId) {
+    const cur = local.current;
+    const hasAudio = cur
+      ?.getAudioTracks()
+      .some((track) => track.readyState === "live");
+    const hasVideo =
+      type !== "video" ||
+      cur?.getVideoTracks().some((track) => track.readyState === "live");
+    if (hasAudio && hasVideo) return;
+
+    const fresh = await media(type);
+    if (current.current?._id !== expectedId) {
+      fresh.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    fresh
+      .getAudioTracks()
+      .forEach((track) => (track.enabled = !mutedRef.current));
+    fresh
+      .getVideoTracks()
+      .forEach((track) => (track.enabled = cameraRef.current));
+    if (pc.current) {
+      for (const kind of ["audio", "video"]) {
+        const nextTrack = fresh.getTracks().find((track) => track.kind === kind);
+        const sender = pc.current
+          .getSenders()
+          .find((item) => item.track?.kind === kind);
+        if (nextTrack && sender) await sender.replaceTrack(nextTrack);
+      }
+    }
+    local.current?.getTracks().forEach((track) => track.stop());
+    setLocalMedia(fresh);
+  }
+  async function renegotiatePeer(row, preserveHealthy = true) {
+    if (!row || row.status !== "answered" || row.otherDevice) return;
+    if (
+      preserveHealthy &&
+      pc.current &&
+      ["connected", "connecting"].includes(pc.current.connectionState)
+    ) {
+      return;
+    }
+    if (renegotiatingRef.current) return;
+    if (pc.current && Date.now() - lastRecoveryRef.current < 4000) return;
+    renegotiatingRef.current = true;
+    lastRecoveryRef.current = Date.now();
+    try {
+      if (!(await ensureSocket())) return;
+      if (current.current?._id !== row._id) return;
+      resetPeer();
+      const conn = await peer(row._id);
+      if (current.current?._id !== row._id) return;
+      if (row.direction === "outgoing") {
+        const offer = await conn.createOffer();
+        await conn.setLocalDescription(offer);
+        await emit("call:offer", {
+          id: row._id,
+          signal: { type: offer.type, sdp: offer.sdp },
+        });
+      } else {
+        await emit("call:rejoin", { id: row._id });
+      }
+    } finally {
+      renegotiatingRef.current = false;
+    }
   }
   async function start(conversation, type, person) {
     if (current.current) { showError(new Error("You're already on a call.")); return; }
@@ -317,28 +550,10 @@ export function CallsProvider({ children }) {
       if (row.status === "answered") answerPlayed.current = row._id;
       update(row);
       try {
-        if (!local.current) {
-          const value = await media(row.type);
-          if (current.current?._id !== row._id) {
-            value.getTracks().forEach((track) => track.stop());
-            return;
-          }
-          setLocalMedia(value);
-        }
+        await ensureLiveMedia(row.type, row._id);
+        if (current.current?._id !== row._id) return;
         if (row.status === "answered") {
-          resetPeer();
-          const conn = await peer(row._id);
-          if (current.current?._id !== row._id) return;
-          if (row.direction === "outgoing") {
-            const offer = await conn.createOffer();
-            await conn.setLocalDescription(offer);
-            await emit("call:offer", {
-              id: row._id,
-              signal: { type: offer.type, sdp: offer.sdp },
-            });
-          } else {
-            await emit("call:rejoin", { id: row._id });
-          }
+          await renegotiatePeer(row, true);
         }
       } catch (err) {
         showError(err);
@@ -499,8 +714,69 @@ export function CallsProvider({ children }) {
     if (localVideo.current) localVideo.current.srcObject = stream;
   }, [stream, call?.status, minimized]);
   useEffect(() => {
-    if (remoteVideo.current) remoteVideo.current.srcObject = remoteStream;
+    const el = remoteVideo.current;
+    if (!el) return;
+    el.srcObject = remoteStream;
+    const keepPlaying = () => el.play?.().catch(() => {});
+    el.addEventListener("leavepictureinpicture", keepPlaying);
+    return () => el.removeEventListener("leavepictureinpicture", keepPlaying);
   }, [remoteStream, call?.status, minimized]);
+  useEffect(() => {
+    if (!call || call.otherDevice || call.status !== "answered") {
+      clearMediaSession();
+      releaseWakeLock();
+      return;
+    }
+    requestWakeLock();
+    if ("mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: call.peer?.name || "Your contact",
+          artist: `Keep in Touch · ${call.type === "video" ? "Video call" : "Voice call"}`,
+          artwork: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+        });
+        navigator.mediaSession.playbackState = "playing";
+      } catch {}
+      const bindAction = (action, handler) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch {}
+      };
+      bindAction("hangup", () => end(false));
+      bindAction("togglemicrophone", () => toggleMute());
+      bindAction("togglecamera", call.type === "video" ? () => toggleCamera() : null);
+      bindAction(
+        "enterpictureinpicture",
+        call.type === "video" ? () => { enterSystemPip(); } : null,
+      );
+    }
+    const handleBackgroundTransition = () => {
+      const active = current.current;
+      if (!active || active.otherDevice || active.status !== "answered") return;
+      if (document.visibilityState === "hidden") {
+        releaseWakeLock();
+        if (active.type === "video") enterSystemPip();
+        return;
+      }
+      requestWakeLock();
+      exitSystemPip();
+      remoteVideo.current?.play?.().catch(() => {});
+      ensureSocket()
+        .then((connected) =>
+          connected ? ensureLiveMedia(active.type, active._id) : null,
+        )
+        .then(() => renegotiatePeer(current.current, true))
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", handleBackgroundTransition);
+    window.addEventListener("online", handleBackgroundTransition);
+    return () => {
+      document.removeEventListener("visibilitychange", handleBackgroundTransition);
+      window.removeEventListener("online", handleBackgroundTransition);
+      clearMediaSession();
+      releaseWakeLock();
+    };
+  }, [call?._id, call?.status, call?.type, call?.otherDevice, call?.peer?.name]);
   useEffect(() => {
     document.body.classList.toggle("has-call-bar", Boolean(call && minimized));
     return () => document.body.classList.remove("has-call-bar");
@@ -519,31 +795,129 @@ export function CallsProvider({ children }) {
     return () => clearInterval(timer);
   }, [call?.status, call?.answeredAt]);
   async function switchCamera() {
+    const streamNow = local.current;
+    if (!streamNow || switchingCamera.current) return;
+    switchingCamera.current = true;
+    setSwitching(true);
+    let stoppedTrack = false;
+    const oldTrack = streamNow.getVideoTracks()[0];
+    const previousDeviceId = oldTrack?.getSettings?.().deviceId;
+    const wasEnabled = oldTrack ? oldTrack.enabled : camera;
+    const videoSender = pc.current
+      ?.getSenders()
+      .find((sender) => sender.track?.kind === "video" || sender.track === oldTrack);
+
     try {
-      const track = local.current?.getVideoTracks()[0];
       const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
         (device) => device.kind === "videoinput",
       );
-      const index = devices.findIndex(
-        (device) => device.deviceId === track?.getSettings().deviceId,
-      );
       if (devices.length < 2) return;
-      const fresh = await navigator.mediaDevices.getUserMedia({
-        video: {
-          deviceId: { exact: devices[(index + 1) % devices.length].deviceId },
-        },
-      });
+
+      const currentFacing =
+        oldTrack?.getSettings?.().facingMode || facingModeRef.current || "user";
+      const targetFacing =
+        currentFacing === "environment" ? "user" : "environment";
+      const currentIndex = devices.findIndex(
+        (device) => device.deviceId === previousDeviceId,
+      );
+      const otherDevices = [];
+      const start = currentIndex >= 0 ? currentIndex + 1 : 0;
+      for (let i = 0; i < devices.length; i += 1) {
+        const candidate = devices[(start + i) % devices.length];
+        if (candidate?.deviceId && candidate.deviceId !== previousDeviceId) {
+          otherDevices.push(candidate);
+        }
+      }
+
+      // Stop the active video track first because mobile/single-ISP hardware rejects opening
+      // a second camera stream with NotReadableError ("Could not start video source").
+      if (oldTrack) {
+        streamNow.removeTrack(oldTrack);
+        oldTrack.stop();
+        stoppedTrack = true;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+
+      const attempts = [
+        { constraint: { facingMode: { exact: targetFacing } }, facing: targetFacing },
+        ...otherDevices.map((device) => ({
+          constraint: { deviceId: { exact: device.deviceId } },
+          facing: null,
+        })),
+      ];
+
+      let fresh = null;
+      let usedFacing = null;
+      let lastError = null;
+      for (const attempt of attempts) {
+        try {
+          const candidateStream = await acquireMedia({ video: attempt.constraint });
+          const candidateId = candidateStream
+            .getVideoTracks()[0]
+            ?.getSettings?.().deviceId;
+          if (
+            previousDeviceId &&
+            candidateId &&
+            candidateId === previousDeviceId &&
+            otherDevices.length > 0
+          ) {
+            candidateStream.getTracks().forEach((t) => t.stop());
+            continue;
+          }
+          fresh = candidateStream;
+          usedFacing = attempt.facing;
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      if (!fresh) throw lastError || new Error("Could not switch camera.");
+      if (local.current !== streamNow || !current.current) {
+        fresh.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
       const next = fresh.getVideoTracks()[0];
-      await pc.current
-        ?.getSenders()
-        .find((sender) => sender.track?.kind === "video")
-        ?.replaceTrack(next);
-      local.current.removeTrack(track);
-      track.stop();
-      local.current.addTrack(next);
-      setStream(new MediaStream(local.current.getTracks()));
+      next.enabled = wasEnabled;
+      const detectedFacing = next.getSettings?.().facingMode;
+      if (detectedFacing === "user" || detectedFacing === "environment") {
+        facingModeRef.current = detectedFacing;
+      } else if (usedFacing) {
+        facingModeRef.current = usedFacing;
+      }
+
+      if (videoSender) await videoSender.replaceTrack(next);
+      streamNow.addTrack(next);
+      setStream(new MediaStream(streamNow.getTracks()));
     } catch (err) {
+      if (
+        stoppedTrack &&
+        local.current === streamNow &&
+        current.current &&
+        !streamNow.getVideoTracks().length
+      ) {
+        try {
+          const fallback = await acquireMedia({
+            video: previousDeviceId
+              ? { deviceId: { exact: previousDeviceId } }
+              : { facingMode: "user" },
+          }).catch(() => acquireMedia({ video: true }));
+          const restoredTrack = fallback?.getVideoTracks()[0];
+          if (restoredTrack && local.current === streamNow && current.current) {
+            restoredTrack.enabled = wasEnabled;
+            await videoSender?.replaceTrack(restoredTrack);
+            streamNow.addTrack(restoredTrack);
+            setStream(new MediaStream(streamNow.getTracks()));
+          } else {
+            fallback?.getTracks().forEach((t) => t.stop());
+          }
+        } catch {}
+      }
       showError(err);
+    } finally {
+      switchingCamera.current = false;
+      setSwitching(false);
     }
   }
   const clock = `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
@@ -558,6 +932,53 @@ export function CallsProvider({ children }) {
           : call?.recipientReachable !== false
             ? "Ringing…"
             : "Waiting for contact to connect…";
+  useEffect(() => {
+    const onResize = () => {
+      setDockPos((prev) => {
+        if (!prev || !dockRef.current) return prev;
+        const rect = dockRef.current.getBoundingClientRect();
+        const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxY = Math.max(54, window.innerHeight - rect.height - 8);
+        return {
+          x: Math.min(Math.max(8, prev.x), maxX),
+          y: Math.min(Math.max(54, prev.y), maxY),
+        };
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  function startDockDrag(event) {
+    if (!minimized || event.button > 0) return;
+    if (event.target.closest("button, a, input, select")) return;
+    const node = dockRef.current;
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    dragRef.current = {
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    const onMove = (moveEvent) => {
+      if (!dragRef.current) return;
+      const maxX = Math.max(8, window.innerWidth - dragRef.current.width - 8);
+      const maxY = Math.max(54, window.innerHeight - dragRef.current.height - 8);
+      setDockPos({
+        x: Math.min(Math.max(8, moveEvent.clientX - dragRef.current.offsetX), maxX),
+        y: Math.min(Math.max(54, moveEvent.clientY - dragRef.current.offsetY), maxY),
+      });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
   function backToChats() {
     setMinimized(true);
     if (!location.pathname.startsWith("/app/chats/")) navigate(`/app/chats/${call.conversation}`);
@@ -639,12 +1060,7 @@ export function CallsProvider({ children }) {
                     <button
                       type="button"
                       className="call-top-btn"
-                      onClick={() => {
-                        local.current
-                          ?.getAudioTracks()
-                          .forEach((track) => (track.enabled = muted));
-                        setMuted(!muted);
-                      }}
+                      onClick={toggleMute}
                       aria-label={muted ? "Unmute" : "Mute"}
                     >
                       {muted ? <MicOff size={15} /> : <Mic size={15} />}
@@ -653,12 +1069,7 @@ export function CallsProvider({ children }) {
                       <button
                         type="button"
                         className="call-top-btn"
-                        onClick={() => {
-                          local.current
-                            ?.getVideoTracks()
-                            .forEach((track) => (track.enabled = !camera));
-                          setCamera(!camera);
-                        }}
+                        onClick={toggleCamera}
                         aria-label="Toggle camera"
                       >
                         {camera ? <Camera size={15} /> : <CameraOff size={15} />}
@@ -694,7 +1105,23 @@ export function CallsProvider({ children }) {
       )}
       {children}
       {call && (!minimized || (!call.otherDevice && call.type === "video" && call.status === "answered")) && (
-        <div className={`call-screen ${minimized ? "call-dock" : ""}`} role={minimized ? "region" : "dialog"} aria-label={minimized ? "Minimized video call" : "Call"}>
+        <div
+          ref={dockRef}
+          onPointerDown={startDockDrag}
+          style={
+            minimized && dockPos
+              ? {
+                  left: `${dockPos.x}px`,
+                  top: `${dockPos.y}px`,
+                  right: "auto",
+                  bottom: "auto",
+                }
+              : undefined
+          }
+          className={`call-screen ${minimized ? "call-dock" : ""}`}
+          role={minimized ? "region" : "dialog"}
+          aria-label={minimized ? "Minimized video call" : "Call"}
+        >
           <div className="call-header">
             <div className="call-heading"><strong>{minimized ? call.peer?.name || "Your contact" : `Keep in Touch · ${call.type} call`}</strong><span role="status">{statusText}</span></div>
             <button className="call-minimize" type="button" onClick={minimized ? () => setMinimized(false) : backToChats} aria-label={minimized ? "Open call" : "Minimize call and return to chats"} title={minimized ? "Open call" : "Back to chats"}>{minimized ? <Maximize2 size={20}/> : <MessageCircle size={20}/>}<span>{minimized ? "Open call" : "Back to chats"}</span></button>
@@ -746,12 +1173,7 @@ export function CallsProvider({ children }) {
               <>
                 <button
                   className="call-button"
-                  onClick={() => {
-                    local.current
-                      ?.getAudioTracks()
-                      .forEach((track) => (track.enabled = muted));
-                    setMuted(!muted);
-                  }}
+                  onClick={toggleMute}
                   aria-label={muted ? "Unmute" : "Mute"}
                 >
                   {muted ? <MicOff /> : <Mic />}
@@ -760,12 +1182,7 @@ export function CallsProvider({ children }) {
                   <>
                     <button
                       className="call-button"
-                      onClick={() => {
-                        local.current
-                          ?.getVideoTracks()
-                          .forEach((track) => (track.enabled = !camera));
-                        setCamera(!camera);
-                      }}
+                      onClick={toggleCamera}
                       aria-label="Toggle camera"
                     >
                       {camera ? <Camera /> : <CameraOff />}
@@ -773,6 +1190,7 @@ export function CallsProvider({ children }) {
                     {!minimized && <><button
                       className="call-button"
                       onClick={switchCamera}
+                      disabled={switching}
                       aria-label="Switch camera"
                     >
                       <SwitchCamera />
@@ -788,14 +1206,21 @@ export function CallsProvider({ children }) {
                     >
                       <Maximize />
                     </button>
-                    {document.pictureInPictureEnabled && (
+                    {(document.pictureInPictureEnabled ||
+                      typeof HTMLVideoElement?.prototype
+                        ?.webkitSetPresentationMode === "function") && (
                       <button
                         className="call-button"
                         aria-label="Picture in picture"
                         onClick={() =>
-                          remoteVideo.current
-                            ?.requestPictureInPicture?.()
-                            .catch(showError)
+                          enterSystemPip().then((ok) => {
+                            if (!ok)
+                              showError(
+                                new Error(
+                                  "Picture-in-picture is unavailable on this browser.",
+                                ),
+                              );
+                          })
                         }
                       >
                         <PictureInPicture2 />

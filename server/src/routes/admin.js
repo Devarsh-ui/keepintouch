@@ -1,14 +1,22 @@
 import express from "express";
+import multer from "multer";
+import { v2 as cloudinary } from "cloudinary";
+import { fileTypeFromBuffer } from "file-type";
 import { z } from "zod";
 import mongoose from "mongoose";
+import { env } from "../config.js";
 import {
   Article,
   Audit,
+  Block,
   Call,
+  Challenge,
+  Connection,
   Conversation,
   EmailLog,
   Incident,
   Inquiry,
+  Invitation,
   Media,
   Member,
   Message,
@@ -21,7 +29,7 @@ import {
   User,
   UploadLog,
 } from "../models.js";
-import { fail, objectId, username } from "../security.js";
+import { fail, objectId, token, username } from "../security.js";
 import { deleteAccount } from "./users.js";
 import { sendEmail } from "../services/email.js";
 import { cleanupMedia } from "./media.js";
@@ -48,8 +56,19 @@ const publicSettings = [
 ];
 const publicImage = z
   .string()
-  .url()
-  .refine((value) => /^https:\/\/res\.cloudinary\.com\//.test(value));
+  .trim()
+  .refine(
+    (value) =>
+      value === "" ||
+      value === "/mark.svg" ||
+      /^https:\/\/res\.cloudinary\.com\//.test(value) ||
+      /^https:\/\//.test(value),
+    "Enter a valid HTTPS image URL",
+  );
+const brandUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+});
 const contentSchemas = {
   brand: z.object({
     name: z.string().min(1).max(80),
@@ -302,6 +321,32 @@ adminRouter.patch("/users/:id", async (req, res) => {
     ).catch(() => {});
   res.json({ success: true });
 });
+adminRouter.delete("/users/:id", async (req, res) => {
+  const user = await User.findById(objectId.parse(req.params.id));
+  if (!user || user.role === "admin") fail(403, "Account cannot be deleted");
+  const reason = z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .default("Removed by administrator")
+    .parse(req.body?.reason || "Removed by administrator");
+  const userId = user.id;
+  await Promise.all([
+    Session.updateMany({ user: userId }, { revokedAt: new Date() }),
+    PushSubscription.deleteMany({ user: userId }),
+    Challenge.deleteMany({ user: userId }),
+    Invitation.deleteMany({ owner: userId }),
+    Connection.deleteMany({ users: userId }),
+    Block.deleteMany({ $or: [{ owner: userId }, { target: userId }] }),
+    Notification.deleteMany({ user: userId }),
+    Member.deleteMany({ user: userId }),
+    User.deleteOne({ _id: userId }),
+  ]);
+  emitUser(userId, "session:revoked", {});
+  await audit(req, "permanent delete", userId, reason);
+  res.json({ success: true });
+});
 const collections = {
   groups: Conversation,
   reports: Report,
@@ -354,7 +399,7 @@ adminRouter.patch("/reports/:id", async (req, res) => {
       kind: "announcement",
       title: "Account warning",
       body: warning,
-      link: "/app/notifications",
+      link: "/app/chats",
     });
     emitUser(report.target, "notification", notice);
     await audit(req, "account warning", report.target, warning);
@@ -476,6 +521,64 @@ adminRouter.post("/incidents", async (req, res) => {
   await audit(req, "incident updated", row.id);
   res.json(row);
 });
+adminRouter.get("/settings", async (req, res) =>
+  res.json(
+    Object.fromEntries(
+      (await Setting.find()).map((row) => [row.key, row.value]),
+    ),
+  ),
+);
+adminRouter.post(
+  "/brand/asset",
+  brandUpload.single("file"),
+  async (req, res) => {
+    if (!req.file) fail(400, "Select an image file");
+    const kind = z.enum(["logo", "favicon"]).default("logo").parse(req.body?.kind);
+    const detected = await fileTypeFromBuffer(req.file.buffer).catch(
+      () => null,
+    );
+    if (
+      !detected ||
+      !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
+        detected.mime,
+      )
+    )
+      fail(415, "Select a PNG, JPG, WebP, or GIF image");
+    cloudinary.config({
+      cloud_name: env.CLOUDINARY_CLOUD_NAME,
+      api_key: env.CLOUDINARY_API_KEY,
+      api_secret: env.CLOUDINARY_API_SECRET,
+      secure: true,
+    });
+    const publicId = `keep-in-touch/brand-${kind}-${token()}`;
+    const result = await new Promise((resolve, reject) => {
+      cloudinary.uploader
+        .upload_stream(
+          {
+            public_id: publicId,
+            type: "upload",
+            resource_type: "image",
+            overwrite: false,
+          },
+          (error, value) => (error ? reject(error) : resolve(value)),
+        )
+        .end(req.file.buffer);
+    });
+    const current = (await Setting.findOne({ key: "brand" }))?.value || {
+      name: "Keep in Touch",
+      tagline: "Stay close, no matter the distance.",
+      support: "",
+    };
+    const nextBrand = { ...current, [kind]: result.secure_url };
+    await Setting.updateOne(
+      { key: "brand" },
+      { value: nextBrand },
+      { upsert: true },
+    );
+    await audit(req, `brand ${kind} updated`, "brand");
+    res.json({ url: result.secure_url, brand: nextBrand });
+  },
+);
 adminRouter.put("/settings/:key", async (req, res) => {
   const key = z
     .enum([...publicSettings, "uploads", "calling", "reporting", "invitation"])
@@ -507,7 +610,7 @@ adminRouter.put("/settings/:key", async (req, res) => {
         kind: "announcement",
         title: "Keep in Touch announcement",
         body: value,
-        link: "/app/notifications",
+        link: "/app/chats",
       });
       emitUser(user.id, "notification", notice);
     }

@@ -138,8 +138,12 @@ export function attachSockets(server) {
       await presence(false).catch(() => {});
       setTimeout(() => {
         if (!io.sockets.adapter.rooms.get(`user:${userId}`)?.size)
+          disconnectCalls(userId, { ringingOnly: true }).catch(() => {});
+      }, 15000).unref?.();
+      setTimeout(() => {
+        if (!io.sockets.adapter.rooms.get(`user:${userId}`)?.size)
           disconnectCalls(userId).catch(() => {});
-      }, 15000);
+      }, 120000).unref?.();
     });
   });
   return io;

@@ -703,6 +703,49 @@ test(
         401,
       );
       assert.equal(
+        (
+          await req(
+            "put",
+            "/admin/settings/maintenance",
+            { value: { enabled: true, message: "Scheduled check" } },
+            adminToken,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (await req("get", "/admin/settings", undefined, adminToken)).data
+          .maintenance.enabled,
+        true,
+      );
+      assert.equal(
+        (
+          await req(
+            "put",
+            "/admin/settings/maintenance",
+            { value: { enabled: false, message: "" } },
+            adminToken,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await req(
+            "delete",
+            `/admin/users/${c.data.user._id}`,
+            { reason: "QA cleanup" },
+            adminToken,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (await req("get", `/admin/users/${c.data.user._id}`, undefined, adminToken))
+          .status,
+        404,
+      );
+      assert.equal(
         (await req("post", "/users/blocks", { user: bId }, aToken)).status,
         200,
       );

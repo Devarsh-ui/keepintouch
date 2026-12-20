@@ -278,14 +278,14 @@ export async function callEvent(user, socket, event, input) {
   });
   return { success: true };
 }
-export async function disconnectCalls(user) {
+export async function disconnectCalls(user, { ringingOnly = false } = {}) {
   const id = active.get(user);
-  if (id && id !== "pending") {
-    const call = await Call.findById(id);
-    if (call?.status === "ringing" && String(call.recipient) === user) return;
-    if (call)
-      await end(call, call.status === "answered" ? "completed" : "cancelled");
-  }
+  if (!id || id === "pending") return;
+  const call = await Call.findById(id);
+  if (!call || !["ringing", "answered"].includes(call.status)) return;
+  if (call.status === "ringing" && String(call.recipient) === user) return;
+  if (ringingOnly && call.status === "answered") return;
+  await end(call, call.status === "answered" ? "completed" : "cancelled");
 }
 export async function restoreIncomingCall(user, socket) {
   const id = active.get(user);

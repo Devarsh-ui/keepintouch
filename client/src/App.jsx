@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { useRegisterSW } from "virtual:pwa-register/react";
+import { X } from "lucide-react";
 import { Busy, ThemeManager, Toast } from "./components/common";
 import { CallsProvider } from "./components/Calls";
 import {
@@ -71,15 +72,32 @@ function ServiceWorker() {
     updateServiceWorker,
   } = useRegisterSW();
   const [online, setOnline] = useState(navigator.onLine);
+  const [dismissed, setDismissed] = useState(false);
+  const [pwa, setPwa] = useState(
+    () =>
+      window.matchMedia("(display-mode: standalone)").matches ||
+      navigator.standalone === true,
+  );
   useEffect(() => {
     const change = () => setOnline(navigator.onLine);
+    const mode = window.matchMedia("(display-mode: standalone)");
+    const modeChange = () =>
+      setPwa(mode.matches || navigator.standalone === true);
     window.addEventListener("online", change);
     window.addEventListener("offline", change);
+    mode.addEventListener("change", modeChange);
     return () => {
       window.removeEventListener("online", change);
       window.removeEventListener("offline", change);
+      mode.removeEventListener("change", modeChange);
     };
   }, []);
+  useEffect(() => {
+    if (needRefresh) setDismissed(false);
+  }, [needRefresh]);
+  useEffect(() => {
+    if (needRefresh && !pwa) updateServiceWorker(true);
+  }, [needRefresh, pwa, updateServiceWorker]);
   return (
     <>
       {!online && (
@@ -87,10 +105,24 @@ function ServiceWorker() {
           You’re offline. Messaging and calling need an internet connection.
         </div>
       )}
-      {needRefresh && (
-        <div className="network-status" role="status">
-          An app update is available.{" "}
-          <button onClick={() => updateServiceWorker(true)}>Update now</button>
+      {pwa && needRefresh && !dismissed && (
+        <div className="update-banner" role="status">
+          <span>An app update is available.</span>
+          <button
+            type="button"
+            className="update-banner-action"
+            onClick={() => updateServiceWorker(true)}
+          >
+            Update now
+          </button>
+          <button
+            type="button"
+            className="update-banner-close"
+            onClick={() => setDismissed(true)}
+            aria-label="Dismiss update notice"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
     </>
