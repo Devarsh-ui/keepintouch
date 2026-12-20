@@ -1,0 +1,899 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useDispatch, useSelector } from "react-redux";
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  LogOut,
+  MessageCircle,
+  Moon,
+  Phone,
+  Play,
+  Plus,
+  Search,
+  Settings,
+  Share2,
+  ShieldCheck,
+  UserRound,
+  UserRoundPlus,
+  Users,
+  Video,
+  X,
+} from "lucide-react";
+import {
+  Avatar,
+  Brand,
+  Busy,
+  Empty,
+  Field,
+  Modal,
+  ThemeSelect,
+  InstallButton,
+  dateText,
+} from "../components/common";
+import { PasswordField } from "./Auth";
+import { useData, action } from "../hooks/useData";
+import { useCalls } from "../components/Calls";
+import { playCallTone, ringtones } from "../services/callAudio";
+import {
+  clearSession,
+  profile,
+  request,
+  showError,
+  socket,
+  store,
+  toast,
+} from "../store";
+
+const items = [
+  ["chats", "Chats", MessageCircle],
+  ["connections", "Connections", Users],
+  ["groups", "Groups", UserRoundPlus],
+  ["calls", "Calls", Phone],
+  ["settings", "Settings", Settings],
+];
+export function WorkspaceLayout() {
+  const user = useSelector((state) => state.user);
+  const navigate = useNavigate();
+  return (
+    <div className="workspace">
+      <aside className="app-rail">
+        <Brand small link={false} />
+        <nav aria-label="Workspace navigation">
+          {items.map(([url, label, Icon]) => (
+            <NavLink key={url} to={`/app/${url}`} title={label}>
+              <Icon size={22} />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+        <div className="rail-bottom">
+          <InstallButton compact className="rail-install" />
+          <Link to="/app/profile" title="Profile">
+            <Avatar person={user} size={37} />
+          </Link>
+          <button
+            className="icon-button"
+            aria-label="Log out"
+            onClick={async () => {
+              try {
+                await request("post", "/auth/logout");
+                clearSession();
+                navigate("/");
+              } catch (err) {
+                showError(err);
+              }
+            }}
+          >
+            <LogOut size={21} />
+          </button>
+        </div>
+      </aside>
+      <header className="mobile-app-header">
+        <Brand link={false} />
+        <InstallButton compact className="mobile-install" />
+        <Link to="/app/profile">
+          <Avatar person={user} size={34} />
+        </Link>
+      </header>
+      <main className="workspace-main">
+        <Outlet />
+      </main>
+    </div>
+  );
+}
+function SectionHeading({ title, description, children }) {
+  return (
+    <header className="section-heading">
+      <div>
+        <h1>{title}</h1>
+        <p>{description}</p>
+      </div>
+      {children}
+    </header>
+  );
+}
+export function Connections() {
+  const data = useData("/users/connections");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const [searched, setSearched] = useState(false);
+  const [invitation, setInvitation] = useState("");
+  const [tab, setTab] = useState("all");
+  const navigate = useNavigate();
+  useEffect(() => {
+    const handler = () => data.reload();
+    socket.on("notification", handler);
+    return () => socket.off("notification", handler);
+  }, []);
+  async function search(event) {
+    event.preventDefault();
+    try {
+      setResults(
+        await request("get", "/users/search", null, { params: { q: query } }),
+      );
+      setSearched(true);
+    } catch (err) {
+      showError(err);
+    }
+  }
+  async function invite() {
+    try {
+      const result = await request("post", "/users/invitations", {});
+      setInvitation(result.url);
+    } catch (err) {
+      showError(err);
+    }
+  }
+  return (
+    <div className="workspace-page">
+      <SectionHeading
+        title="Connections"
+        description="Find the people you want to stay close to."
+      >
+        <button className="btn btn-primary" onClick={invite}>
+          <UserRoundPlus size={18} /> Invite a friend
+        </button>
+      </SectionHeading>
+      {invitation && (
+        <div className="form-card invitation-card">
+          <h3>Share your personal invitation</h3>
+          <input
+            aria-label="Invitation link"
+            className="form-control"
+            value={invitation}
+            readOnly
+          />
+          <div className="button-row">
+            <button
+              className="btn btn-outline"
+              onClick={() =>
+                navigator.clipboard
+                  .writeText(invitation)
+                  .then(() => store.dispatch(toast("Link copied")))
+                  .catch(showError)
+              }
+            >
+              <Copy size={17} /> Copy
+            </button>
+            {navigator.share && (
+              <button
+                className="btn btn-outline"
+                onClick={() =>
+                  navigator
+                    .share({ title: "Keep in Touch", url: invitation })
+                    .catch(() => {})
+                }
+              >
+                <Share2 size={17} /> Share
+              </button>
+            )}
+            <button
+              className="btn btn-outline"
+              onClick={() =>
+                action("delete", "/users/invitations")
+                  .then(() => setInvitation(""))
+                  .catch(() => {})
+              }
+            >
+              Revoke links
+            </button>
+          </div>
+        </div>
+      )}
+      <form className="discovery-search" onSubmit={search}>
+        <div className="search-box">
+          <Search size={20} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search username"
+            aria-label="Search username"
+            minLength={2}
+            required
+          />
+        </div>
+        <button className="btn btn-primary">Search</button>
+      </form>
+      {searched && (
+        <section className="workspace-card">
+          <h2>Search results</h2>
+          {results.length ? (
+            results.map((row) => (
+              <div className="people-row" key={row._id}>
+                <Avatar person={row} />
+                <div>
+                  <strong>{row.name}</strong>
+                  <small>@{row.username}</small>
+                </div>
+                <button
+                  className="btn btn-outline"
+                  onClick={() =>
+                    action(
+                      "post",
+                      "/users/connections",
+                      { user: row._id },
+                      data.reload,
+                    )
+                      .then(() =>
+                        store.dispatch(toast("Connection request sent")),
+                      )
+                      .catch(() => {})
+                  }
+                >
+                  Connect
+                </button>
+              </div>
+            ))
+          ) : (
+            <p>No users found.</p>
+          )}
+        </section>
+      )}
+      <div className="chat-filters">
+        {[
+          ["all", "Connections"],
+          ["incoming", "Requests"],
+          ["outgoing", "Sent"],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            className={tab === key ? "active" : ""}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <section className="workspace-card">
+        {data.loading ? (
+          <Busy />
+        ) : (
+          data.data
+            .filter((row) =>
+              tab === "all"
+                ? row.state === "accepted"
+                : row.state === "pending" &&
+                  row.incoming === (tab === "incoming"),
+            )
+            .map((row) => (
+              <div className="people-row" key={row._id}>
+                <Avatar person={row.user} />
+                <div>
+                  <strong>{row.user.name}</strong>
+                  <small>@{row.user.username}</small>
+                </div>
+                {row.state === "accepted" ? (
+                  <>
+                    <button
+                      className="btn btn-primary"
+                      onClick={() =>
+                        action("post", "/chat/direct", { user: row.user._id })
+                          .then((value) => navigate(`/app/chats/${value._id}`))
+                          .catch(() => {})
+                      }
+                    >
+                      <MessageCircle size={17} /> Message
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      onClick={() => {
+                        if (confirm("Remove connection?"))
+                          action(
+                            "delete",
+                            `/users/connections/${row._id}`,
+                            null,
+                            data.reload,
+                          ).catch(() => {});
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </>
+                ) : row.incoming ? (
+                  <>
+                    <button
+                      className="btn btn-primary"
+                      onClick={() =>
+                        action(
+                          "patch",
+                          `/users/connections/${row._id}`,
+                          { action: "accept" },
+                          data.reload,
+                        ).catch(() => {})
+                      }
+                    >
+                      Accept
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      onClick={() =>
+                        action(
+                          "patch",
+                          `/users/connections/${row._id}`,
+                          { action: "reject" },
+                          data.reload,
+                        ).catch(() => {})
+                      }
+                    >
+                      Reject
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="btn btn-outline"
+                    onClick={() =>
+                      action(
+                        "delete",
+                        `/users/connections/${row._id}`,
+                        null,
+                        data.reload,
+                      ).catch(() => {})
+                    }
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ))
+        )}
+        {!data.data.some((row) =>
+          tab === "all"
+            ? row.state === "accepted"
+            : row.state === "pending" && row.incoming === (tab === "incoming"),
+        ) &&
+          !data.loading && (
+            <Empty
+              title={
+                tab === "all"
+                  ? "Your people will appear here"
+                  : "No pending requests"
+              }
+              Icon={Users}
+            >
+              Search usernames or share an invitation to connect.
+            </Empty>
+          )}
+      </section>
+    </div>
+  );
+}
+export function CallHistory() {
+  const data = useData("/calls");
+  const calls = useCalls();
+  useEffect(() => {
+    const reload = () => data.reload();
+    socket.on("call:end", reload);
+    return () => socket.off("call:end", reload);
+  }, []);
+  return (
+    <div className="workspace-page">
+      <SectionHeading
+        title="Calls"
+        description="Every conversation starts somewhere."
+      />
+      <section className="workspace-card">
+        {data.loading ? (
+          <Busy />
+        ) : data.data.length ? (
+          data.data.map((row) => (
+            <div className="people-row" key={row._id}>
+              <Avatar person={row.peer} />
+              <div>
+                <strong>{row.peer?.name || "Unavailable user"}</strong>
+                <small>
+                  {row.type} · {row.direction} · {row.status} ·{" "}
+                  {dateText(row.createdAt)}
+                  {row.answeredAt && row.endedAt
+                    ? ` · ${Math.floor((new Date(row.endedAt) - new Date(row.answeredAt)) / 1000)}s`
+                    : ""}
+                </small>
+              </div>
+              {row.peer && (
+                <button
+                  className="icon-button"
+                  onClick={() =>
+                    calls.start(row.conversation, row.type, row.peer)
+                  }
+                  aria-label="Call again"
+                >
+                  {row.type === "video" ? <Video /> : <Phone />}
+                </button>
+              )}
+            </div>
+          ))
+        ) : (
+          <Empty title="No calls yet" Icon={Phone}>
+            Your voice and video call history will appear here.
+          </Empty>
+        )}
+      </section>
+    </div>
+  );
+}
+export function Profile() {
+  const user = useSelector((state) => state.user);
+  const dispatch = useDispatch();
+  const [uploading, setUploading] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    try {
+      dispatch(
+        profile(
+          await request(
+            "patch",
+            "/users/me",
+            Object.fromEntries(new FormData(event.currentTarget)),
+          ),
+        ),
+      );
+      store.dispatch(toast("Profile saved"));
+    } catch (err) {
+      showError(err);
+    }
+  }
+  async function upload(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("category", "avatar");
+      form.append("file", file);
+      await request("post", "/media", form);
+      dispatch(profile(await request("get", "/users/me")));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setUploading(false);
+    }
+  }
+  return (
+    <div className="workspace-page">
+      <SectionHeading
+        title="Your profile"
+        description="Make Keep in Touch feel like you."
+      />
+      <section className="form-card profile-card">
+        <div className="profile-picture">
+          <Avatar person={user} size={90} />
+          <label className="btn btn-outline">
+            {uploading ? "Uploading…" : "Change photo"}
+            <input
+              type="file"
+              hidden
+              accept="image/jpeg,image/png,image/webp"
+              disabled={uploading}
+              onChange={upload}
+            />
+          </label>
+        </div>
+        <form onSubmit={submit}>
+          <Field
+            label="Full name"
+            name="name"
+            defaultValue={user.name}
+            required
+          />
+          <Field
+            label="Username"
+            name="username"
+            defaultValue={user.username}
+            required
+          />
+          <Field label="About">
+            <textarea
+              className="form-control"
+              name="about"
+              defaultValue={user.about}
+              maxLength={300}
+            />
+          </Field>
+          <Field label="Availability">
+            <select
+              className="form-select"
+              name="availability"
+              defaultValue={user.availability}
+            >
+              {["available", "away", "busy"].map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+            </select>
+          </Field>
+          <button className="btn btn-primary">Save profile</button>
+        </form>
+        <button
+          className="btn btn-outline mt-3"
+          onClick={() =>
+            navigator.clipboard
+              .writeText(`${window.location.origin}/u/${user.username}`)
+              .then(() => store.dispatch(toast("Public profile link copied")))
+              .catch(showError)
+          }
+        >
+          <Copy size={17} /> Copy public profile link
+        </button>
+        <p className="muted mt-3">
+          Email: {user.email} · {user.emailVerified ? "Verified" : "Unverified"}
+        </p>
+        <p className="muted">
+          Phone: {user.phone} · {user.phoneVerified ? "Verified" : "Unverified"}
+        </p>
+        <Link to="/app/settings">Manage account settings</Link>
+      </section>
+    </div>
+  );
+}
+export function UserSettings() {
+  const user = useSelector((state) => state.user);
+  const dispatch = useDispatch();
+  const sessions = useData("/users/sessions");
+  const blocks = useData("/users/blocks");
+  const [tab, setTab] = useState("appearance");
+  const [ringVolume, setRingVolume] = useState(user.notifications.ringtoneVolume ?? 65);
+  const preview = useRef(null);
+  useEffect(() => { setRingVolume(user.notifications.ringtoneVolume ?? 65); }, [user.notifications.ringtoneVolume]);
+  useEffect(() => () => preview.current?.(), [tab]);
+  const [modal, setModal] = useState("");
+  const [emailStep, setEmailStep] = useState(false);
+  const navigate = useNavigate();
+  async function save(data) {
+    try {
+      dispatch(profile(await request("patch", "/users/me", data)));
+      store.dispatch(toast("Preferences saved"));
+    } catch (err) {
+      showError(err);
+    }
+  }
+  async function reauth(value) {
+    await request("post", "/auth/reauthenticate", { password: value });
+  }
+  async function securitySubmit(event) {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await reauth(data.current);
+      if (modal === "password")
+        await request("post", "/users/password", { password: data.password });
+      if (modal === "phone") await save({ phone: data.phone });
+      if (modal === "email") {
+        await request("post", "/users/email", { email: data.email });
+        setEmailStep(true);
+        return;
+      }
+      if (modal === "delete") {
+        await request("delete", "/users/me", {
+          confirmation: data.confirmation,
+        });
+        clearSession();
+        navigate("/");
+      }
+      setModal("");
+      store.dispatch(toast("Account updated"));
+    } catch (err) {
+      showError(err);
+    }
+  }
+  async function enablePush() {
+    try {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window))
+        throw new Error("Push is unavailable in this browser");
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted")
+        throw new Error("Notification permission was not granted");
+      const { key } = await request("get", "/users/push-key");
+      if (!key)
+        throw new Error("Push notifications are not configured on this server");
+      const bytes = Uint8Array.from(
+        atob(
+          key.replace(/-/g, "+").replace(/_/g, "/") +
+            "=".repeat((4 - (key.length % 4)) % 4),
+        ),
+        (value) => value.charCodeAt(0),
+      );
+      const registration = await navigator.serviceWorker.ready;
+      const subscription =
+        (await registration.pushManager.getSubscription()) ||
+        (await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: bytes,
+        }));
+      await request("post", "/users/push", subscription.toJSON());
+      store.dispatch(toast("Push notifications enabled"));
+    } catch (err) {
+      showError(err);
+    }
+  }
+  return (
+    <div className="workspace-page settings-page">
+      <SectionHeading
+        title="Settings"
+        description="Make your experience work the way you want."
+      />
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          {[
+            "appearance",
+            "privacy",
+            "notifications",
+            "security",
+            "sessions",
+            "blocked",
+          ].map((value) => (
+            <button
+              key={value}
+              className={tab === value ? "active" : ""}
+              onClick={() => setTab(value)}
+            >
+              {value}
+              <ChevronRight size={17} />
+            </button>
+          ))}
+        </nav>
+        <section className="workspace-card settings-card">
+          <h2>{tab[0].toUpperCase() + tab.slice(1)}</h2>
+          {tab === "appearance" && (<>
+            <div className="setting-row">
+              <div>
+                <strong>Color theme</strong>
+                <p>Choose light, dark or system default.</p>
+              </div>
+              <ThemeSelect />
+            </div>
+            <div className="setting-row"><div><strong>Install Keep in Touch</strong><p>Open the app directly from your desktop or home screen.</p></div><InstallButton /></div>
+          </>)}
+          {tab === "privacy" && (
+            <>
+              <label className="setting-row"><div><strong>Read receipts</strong><p>Allow people to see blue checkmarks when you read their messages.</p></div><span className="form-check form-switch"><input className="form-check-input" role="switch" type="checkbox" checked={user.privacy.receipts} onChange={event => save({ privacy: { receipts: event.target.checked } })} /></span></label>
+              {[
+                ["avatar", "Profile photo"],
+                ["about", "About"],
+                ["online", "Online status"],
+                ["lastSeen", "Last seen"],
+                ["requests", "Connection requests"],
+                ["calls", "Who can call you"],
+                ["groups", "Who can add you to groups"],
+              ].map(([key, label]) => (
+                <label className="setting-row" key={key}>
+                  {label}
+                  <select
+                    className="form-select"
+                    value={user.privacy[key]}
+                    onChange={(event) =>
+                      save({ privacy: { [key]: event.target.value } })
+                    }
+                  >
+                    {["everyone", "connections", "nobody"].map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </>
+          )}
+          {tab === "notifications" && (
+            <>
+              {[
+                ["personal", "Personal messages"],
+                ["group", "Group messages"],
+                ["calls", "Calls"],
+                ["requests", "Connection requests"],
+                ["sounds", "Notification sounds"],
+                ["previews", "Message previews"],
+              ].map(([key, label]) => (
+                <label className="setting-row" key={key}>
+                  {label}
+                  <input
+                    type="checkbox"
+                    checked={user.notifications[key]}
+                    onChange={(event) =>
+                      save({ notifications: { [key]: event.target.checked } })
+                    }
+                  />
+                </label>
+              ))}
+              <div className="setting-row">
+                <div><strong>Incoming call ringtone</strong><p>Choose the sound played when someone calls you.</p></div>
+                <div className="ringtone-picker"><select className="form-select" aria-label="Ringtone" value={user.notifications.ringtone || "classic"} onChange={event=>save({ notifications: { ringtone: event.target.value } })}>{ringtones.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select><button type="button" className="btn btn-outline" disabled={user.notifications.ringtone === "silent" || ringVolume === 0} onClick={()=>{preview.current?.();preview.current=playCallTone("incoming",{...user.notifications,ringtoneVolume:ringVolume});}}><Play size={15}/> Preview</button></div>
+              </div>
+              <label className="setting-row"><div><strong>Call sound volume</strong><p>{ringVolume}%</p></div><input aria-label="Call sound volume" type="range" min="0" max="100" step="5" value={ringVolume} onChange={event=>setRingVolume(Number(event.target.value))} onPointerUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onKeyUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onBlur={()=>{if(ringVolume !== (user.notifications.ringtoneVolume ?? 65))save({notifications:{ringtoneVolume:ringVolume}});}}/></label>
+              <label className="setting-row"><div><strong>Outgoing and connection sounds</strong><p>Ringback, waiting for a connection, and the answer chime.</p></div><span className="form-check form-switch"><input className="form-check-input" type="checkbox" role="switch" checked={user.notifications.callTones !== false} onChange={event=>save({notifications:{callTones:event.target.checked}})} /></span></label>
+              <button className="btn btn-primary mt-3" onClick={enablePush}>
+                Enable browser notifications
+              </button>
+            </>
+          )}
+          {tab === "security" && (
+            <>
+              {[
+                ["password", "Change password"],
+                ["email", "Change email address"],
+                ["phone", "Change phone number"],
+                ["delete", "Delete account"],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  className={`setting-row security-button ${key === "delete" ? "danger-text" : ""}`}
+                  onClick={() => {
+                    setEmailStep(false);
+                    setModal(key);
+                  }}
+                >
+                  {label}
+                  <ChevronRight size={18} />
+                </button>
+              ))}
+            </>
+          )}
+          {tab === "sessions" && (
+            <>
+              {sessions.data.map((row) => (
+                <div className="setting-row" key={row._id}>
+                  <div>
+                    <strong>
+                      {row.current ? "Current device" : "Device session"}
+                    </strong>
+                    <p>{row.device}</p>
+                    <small>{dateText(row.createdAt)}</small>
+                  </div>
+                  <button
+                    className="btn btn-outline"
+                    disabled={row.current}
+                    onClick={() =>
+                      action(
+                        "delete",
+                        `/users/sessions/${row._id}`,
+                        null,
+                        sessions.reload,
+                      ).catch(() => {})
+                    }
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+              <button
+                className="btn btn-outline mt-3 me-2"
+                onClick={() =>
+                  action("post", "/auth/logout")
+                    .then(() => {
+                      clearSession();
+                      navigate("/login");
+                    })
+                    .catch(() => {})
+                }
+              >
+                Log out this device
+              </button>
+              <button
+                className="btn btn-outline danger-text mt-3"
+                onClick={() =>
+                  action("post", "/auth/logout-all")
+                    .then(() => {
+                      clearSession();
+                      navigate("/login");
+                    })
+                    .catch(() => {})
+                }
+              >
+                Log out all devices
+              </button>
+            </>
+          )}
+          {tab === "blocked" && (
+            <>
+              {blocks.data.map((row) => (
+                <div className="people-row" key={row._id}>
+                  <Avatar person={row.target} />
+                  <div>
+                    <strong>{row.target?.name}</strong>
+                    <small>@{row.target?.username}</small>
+                  </div>
+                  <button
+                    className="btn btn-outline"
+                    onClick={() =>
+                      action(
+                        "delete",
+                        `/users/blocks/${row.target._id}`,
+                        null,
+                        blocks.reload,
+                      ).catch(() => {})
+                    }
+                  >
+                    Unblock
+                  </button>
+                </div>
+              ))}
+              {!blocks.data.length && (
+                <Empty Icon={ShieldCheck} title="No blocked users">
+                  Manage blocked accounts here.
+                </Empty>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+      {modal && (
+        <Modal
+          title={modal === "delete" ? "Delete account" : `Change ${modal}`}
+          close={() => setModal("")}
+        >
+          {emailStep ? (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                request("post", "/users/email/verify", {
+                  code: new FormData(event.currentTarget).get("code"),
+                })
+                  .then((value) => {
+                    dispatch(profile(value));
+                    setModal("");
+                  })
+                  .catch(showError);
+              }}
+            >
+              <Field
+                label="Verification code"
+                name="code"
+                pattern="[0-9]{6}"
+                required
+              />
+              <button className="btn btn-primary">Verify email</button>
+            </form>
+          ) : (
+            <form onSubmit={securitySubmit}>
+              <PasswordField label="Current password" name="current" />
+              {modal === "password" && <PasswordField label="New password" />}
+              {modal === "phone" && (
+                <Field
+                  label="International phone number"
+                  name="phone"
+                  placeholder="+91…"
+                  required
+                />
+              )}
+              {modal === "email" && (
+                <Field label="New email" name="email" type="email" required />
+              )}
+              {modal === "delete" && (
+                <>
+                  <p>
+                    Deletion removes your profile information and revokes
+                    access. Shared messages may remain. Type DELETE to confirm.
+                  </p>
+                  <Field label="Confirmation" name="confirmation" required />
+                </>
+              )}
+              <button
+                className={`btn ${modal === "delete" ? "btn-danger" : "btn-primary"}`}
+              >
+                Confirm
+              </button>
+            </form>
+          )}
+        </Modal>
+      )}
+    </div>
+  );
+}

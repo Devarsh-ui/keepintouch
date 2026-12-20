@@ -1,0 +1,517 @@
+import express from "express";
+import { z } from "zod";
+import mongoose from "mongoose";
+import {
+  Article,
+  Audit,
+  Call,
+  Conversation,
+  EmailLog,
+  Incident,
+  Inquiry,
+  Media,
+  Member,
+  Message,
+  Notification,
+  Policy,
+  Report,
+  Session,
+  PushSubscription,
+  Setting,
+  User,
+  UploadLog,
+} from "../models.js";
+import { fail, objectId, username } from "../security.js";
+import { deleteAccount } from "./users.js";
+import { sendEmail } from "../services/email.js";
+import { cleanupMedia } from "./media.js";
+import { emitUser, realtimeReady } from "../services/social.js";
+
+export const adminRouter = express.Router();
+export const publicRouter = express.Router();
+const text = z.string().trim().min(1).max(10000);
+const audit = (req, action, target, reason = "") =>
+  Audit.create({ actor: req.user.id, action, target: String(target), reason });
+const safeUser =
+  "name username email phone emailVerified phoneVerified status role lastSeen createdAt updatedAt";
+const publicSettings = [
+  "brand",
+  "home",
+  "features",
+  "about",
+  "footer",
+  "faq",
+  "announcement",
+  "maintenance",
+  "metadata",
+  "registration",
+];
+const publicImage = z
+  .string()
+  .url()
+  .refine((value) => /^https:\/\/res\.cloudinary\.com\//.test(value));
+const contentSchemas = {
+  brand: z.object({
+    name: z.string().min(1).max(80),
+    tagline: z.string().max(180),
+    support: z.string().email().or(z.literal("")),
+    logo: publicImage.optional(),
+    favicon: publicImage.optional(),
+  }),
+  home: z.object({
+    headline: z.string().max(150),
+    description: z.string().max(500),
+    callToAction: z.string().max(200).optional(),
+  }),
+  features: z.object({
+    title: z.string().max(120),
+    description: z.string().max(500),
+  }),
+  about: z.object({
+    description: z.string().max(1000),
+    mission: z.string().max(1000),
+    vision: z.string().max(1000),
+    future: z.string().max(1000).optional(),
+  }),
+  footer: z.string().max(500),
+  faq: z
+    .array(
+      z.object({ question: z.string().max(250), answer: z.string().max(1500) }),
+    )
+    .max(30),
+  announcement: z.string().max(500),
+  metadata: z.object({
+    description: z.string().max(300),
+    title: z.string().max(100).optional(),
+  }),
+};
+publicRouter.get("/settings", async (req, res) =>
+  res.json(
+    Object.fromEntries(
+      (await Setting.find({ key: { $in: publicSettings } })).map((row) => [
+        row.key,
+        row.value,
+      ]),
+    ),
+  ),
+);
+publicRouter.get("/status", async (req, res) =>
+  res.json({
+    application: "operational",
+    database:
+      mongoose.connection.readyState === 1 ? "operational" : "unavailable",
+    messaging:
+      realtimeReady() && mongoose.connection.readyState === 1
+        ? "operational"
+        : "unavailable",
+    signaling: realtimeReady() ? "operational" : "unavailable",
+    media: "not independently monitored",
+    email: "not independently monitored",
+    incidents: await Incident.find().sort({ createdAt: -1 }).limit(30),
+  }),
+);
+publicRouter.get("/articles", async (req, res) =>
+  res.json(
+    await Article.find({ published: true })
+      .sort({ order: 1, createdAt: -1 })
+      .limit(200),
+  ),
+);
+publicRouter.get("/profile/:username", async (req, res) => {
+  const user = await User.findOne({
+    username: username.parse(req.params.username),
+    emailVerified: true,
+    status: "active",
+  });
+  if (!user) fail(404, "Profile unavailable");
+  res.json({
+    _id: user.id,
+    username: user.username,
+    name: user.name,
+    ...(user.privacy.about === "everyone" && { about: user.about }),
+  });
+});
+publicRouter.get("/policy/:slug", async (req, res) =>
+  res.json(
+    await Policy.findOne({
+      slug: z
+        .enum(["privacy", "terms", "guidelines", "cookies"])
+        .parse(req.params.slug),
+    }).sort({ version: -1 }),
+  ),
+);
+publicRouter.post("/contact", async (req, res) => {
+  const data = z
+    .object({
+      name: z.string().trim().min(2).max(80),
+      email: z.string().email().max(254),
+      subject: z.string().trim().min(3).max(150),
+      category: z.enum([
+        "General inquiry",
+        "Technical support",
+        "Account issue",
+        "Privacy and security",
+        "Bug report",
+        "Feature suggestion",
+        "Other",
+      ]),
+      message: z.string().trim().min(10).max(5000),
+      website: z.literal("").optional(),
+    })
+    .parse(req.body);
+  const row = await Inquiry.create(data);
+  let confirmationSent = true;
+  try {
+    await sendEmail(
+      row.email,
+      "We received your inquiry",
+      `Thank you for contacting Keep in Touch. Your reference is ${row.id}.`,
+      "contact",
+    );
+  } catch {
+    confirmationSent = false;
+  }
+  res.status(201).json({ reference: row.id, confirmationSent });
+});
+adminRouter.get("/overview", async (req, res) => {
+  const today = new Date(Date.now() - 7 * 86400000);
+  const counts = {
+    users: User.countDocuments(),
+    verified: User.countDocuments({ emailVerified: true }),
+    pendingVerification: User.countDocuments({ emailVerified: false }),
+    active: User.countDocuments({
+      status: "active",
+      lastSeen: { $gte: today },
+    }),
+    suspended: User.countDocuments({ status: "suspended" }),
+    banned: User.countDocuments({ status: "banned" }),
+    conversations: Conversation.countDocuments(),
+    groups: Conversation.countDocuments({ type: "group" }),
+    messages: Message.countDocuments(),
+    voice: Call.countDocuments({ type: "voice" }),
+    video: Call.countDocuments({ type: "video" }),
+    reports: Report.countDocuments(),
+    pendingReports: Report.countDocuments({ status: "pending" }),
+    files: Media.countDocuments(),
+    failedUploads: UploadLog.countDocuments({ outcome: "failed" }),
+  };
+  const entries = await Promise.all(
+    Object.entries(counts).map(async ([key, value]) => [key, await value]),
+  );
+  const daily = (model, field = "createdAt") =>
+    model.aggregate([
+      { $match: { [field]: { $gte: today } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: `$${field}` } },
+          count: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]);
+  const [registrations, activity, messages, calls, storage] = await Promise.all(
+    [
+      daily(User),
+      daily(User, "lastSeen"),
+      daily(Message),
+      daily(Call),
+      Media.aggregate([
+        {
+          $group: {
+            _id: "$resourceType",
+            bytes: { $sum: "$bytes" },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+    ],
+  );
+  res.json({
+    ...Object.fromEntries(entries),
+    bytes: storage.reduce((sum, row) => sum + row.bytes, 0),
+    registrations,
+    activity,
+    messageActivity: messages,
+    callActivity: calls,
+    storage,
+  });
+});
+adminRouter.get("/users", async (req, res) => {
+  const q = z.string().max(100).optional().parse(req.query.q);
+  const status = z
+    .enum(["active", "suspended", "banned", "deleted"])
+    .optional()
+    .parse(req.query.status);
+  const verified = z
+    .enum(["true", "false"])
+    .optional()
+    .parse(req.query.verified);
+  const filter = {
+    ...(status && { status }),
+    ...(verified && { emailVerified: verified === "true" }),
+  };
+  if (q) {
+    const pattern = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    filter.$or = ["name", "email", "username"].map((key) => ({
+      [key]: { $regex: pattern, $options: "i" },
+    }));
+  }
+  res.json(
+    await User.find(filter).select(safeUser).sort({ createdAt: -1 }).limit(200),
+  );
+});
+adminRouter.get("/users/:id", async (req, res) => {
+  const user = await User.findById(objectId.parse(req.params.id)).select(
+    safeUser,
+  );
+  if (!user) fail(404, "User unavailable");
+  res.json({
+    user,
+    messages: await Message.countDocuments({ sender: user.id }),
+    calls: await Call.countDocuments({
+      $or: [{ caller: user.id }, { recipient: user.id }],
+    }),
+  });
+});
+adminRouter.patch("/users/:id", async (req, res) => {
+  const data = z
+    .object({
+      action: z.enum(["suspended", "banned", "active", "revoke", "delete"]),
+      reason: z.string().trim().min(3).max(500),
+    })
+    .parse(req.body);
+  const user = await User.findById(objectId.parse(req.params.id));
+  if (!user || user.role === "admin") fail(403, "Account cannot be modified");
+  if (data.action === "delete") await deleteAccount(user);
+  else if (data.action !== "revoke") {
+    user.status = data.action;
+    await user.save();
+  }
+  if (data.action !== "active") {
+    await Session.updateMany({ user: user.id }, { revokedAt: new Date() });
+    await PushSubscription.deleteMany({ user: user.id });
+    emitUser(user.id, "session:revoked", {});
+  }
+  await audit(req, data.action, user.id, data.reason);
+  if (["suspended", "banned", "active"].includes(data.action))
+    await sendEmail(
+      user.email,
+      "Account status updated",
+      `Your Keep in Touch account status is ${data.action}. Reason: ${data.reason}`,
+      "account-restriction",
+    ).catch(() => {});
+  res.json({ success: true });
+});
+const collections = {
+  groups: Conversation,
+  reports: Report,
+  media: Media,
+  emails: EmailLog,
+  audit: Audit,
+  inquiries: Inquiry,
+  articles: Article,
+  policies: Policy,
+  incidents: Incident,
+  settings: Setting,
+};
+adminRouter.get("/list/:collection", async (req, res) => {
+  const key = z.enum(Object.keys(collections)).parse(req.params.collection);
+  const filter = key === "groups" ? { type: "group" } : {};
+  const rows = await collections[key]
+    .find(filter)
+    .sort({ createdAt: -1 })
+    .limit(200);
+  if (key === "groups")
+    return res.json(
+      await Promise.all(
+        rows.map(async (row) => ({
+          ...row.toObject(),
+          members: await Member.countDocuments({ conversation: row.id }),
+          reports: await Report.countDocuments({ conversation: row.id }),
+        })),
+      ),
+    );
+  res.json(rows);
+});
+adminRouter.patch("/reports/:id", async (req, res) => {
+  const data = z
+    .object({
+      status: z.enum(["pending", "reviewed", "resolved", "dismissed"]),
+      note: z.string().max(1000).default(""),
+      warning: z.string().max(1000).optional(),
+    })
+    .parse(req.body);
+  const { warning, ...changes } = data;
+  const report = await Report.findByIdAndUpdate(
+    objectId.parse(req.params.id),
+    changes,
+    { returnDocument: "after" },
+  );
+  if (!report) fail(404, "Report unavailable");
+  if (warning?.trim() && report.target) {
+    const notice = await Notification.create({
+      user: report.target,
+      kind: "announcement",
+      title: "Account warning",
+      body: warning,
+      link: "/app/notifications",
+    });
+    emitUser(report.target, "notification", notice);
+    await audit(req, "account warning", report.target, warning);
+  }
+  await audit(req, "report resolution", req.params.id, data.note);
+  res.json({ success: true });
+});
+adminRouter.patch("/groups/:id", async (req, res) => {
+  const data = z
+    .object({
+      restricted: z.boolean(),
+      reason: z.string().trim().min(3).max(500),
+    })
+    .parse(req.body);
+  await Conversation.updateOne(
+    { _id: objectId.parse(req.params.id), type: "group" },
+    { restricted: data.restricted },
+  );
+  await audit(req, "group restriction", req.params.id, data.reason);
+  res.json({ success: true });
+});
+adminRouter.post("/media/cleanup", async (req, res) => {
+  await cleanupMedia();
+  await audit(req, "orphan media cleanup", "media");
+  res.json({ success: true });
+});
+adminRouter.patch("/inquiries/:id", async (req, res) => {
+  const data = z
+    .object({
+      status: z.enum(["pending", "in progress", "resolved", "archived"]),
+      reply: z.string().max(5000).optional(),
+    })
+    .parse(req.body);
+  const inquiry = await Inquiry.findById(objectId.parse(req.params.id));
+  if (!inquiry) fail(404, "Inquiry unavailable");
+  inquiry.status = data.status;
+  if (data.reply?.trim()) {
+    await sendEmail(
+      inquiry.email,
+      `Re: ${inquiry.subject}`,
+      data.reply,
+      "contact-reply",
+    );
+    inquiry.replies.push({
+      text: data.reply,
+      sentAt: new Date(),
+      actor: req.user.id,
+    });
+  }
+  await inquiry.save();
+  await audit(req, "inquiry updated", inquiry.id);
+  res.json(inquiry);
+});
+adminRouter.post("/articles", async (req, res) => {
+  const data = z
+    .object({
+      id: objectId.optional(),
+      title: text,
+      category: text,
+      body: text,
+      published: z.boolean(),
+      order: z.number().int().default(0),
+    })
+    .parse(req.body);
+  const { id, ...fields } = data;
+  const row = id
+    ? await Article.findByIdAndUpdate(id, fields, { returnDocument: "after" })
+    : await Article.create(fields);
+  await audit(req, "article updated", row.id);
+  res.json(row);
+});
+adminRouter.delete("/articles/:id", async (req, res) => {
+  await Article.deleteOne({ _id: objectId.parse(req.params.id) });
+  await audit(req, "article deleted", req.params.id);
+  res.json({ success: true });
+});
+adminRouter.post("/policies", async (req, res) => {
+  const data = z
+    .object({
+      slug: z.enum(["privacy", "terms", "guidelines", "cookies"]),
+      title: text,
+      body: text,
+      effectiveAt: z.coerce.date(),
+    })
+    .parse(req.body);
+  const last = await Policy.findOne({ slug: data.slug }).sort({ version: -1 });
+  const row = await Policy.create({
+    ...data,
+    version: (last?.version || 0) + 1,
+  });
+  await audit(req, "policy version published", row.id);
+  res.json(row);
+});
+adminRouter.post("/incidents", async (req, res) => {
+  const { id, ...data } = z
+    .object({
+      id: objectId.optional(),
+      service: text,
+      title: text,
+      detail: text,
+      status: z.enum([
+        "investigating",
+        "maintenance",
+        "monitoring",
+        "resolved",
+      ]),
+    })
+    .parse(req.body);
+  const row = id
+    ? await Incident.findByIdAndUpdate(
+        id,
+        {
+          ...data,
+          $push: { updates: { detail: data.detail, at: new Date() } },
+        },
+        { returnDocument: "after" },
+      )
+    : await Incident.create(data);
+  await audit(req, "incident updated", row.id);
+  res.json(row);
+});
+adminRouter.put("/settings/:key", async (req, res) => {
+  const key = z
+    .enum([...publicSettings, "uploads", "calling", "reporting", "invitation"])
+    .parse(req.params.key);
+  const parser = [
+    "registration",
+    "calling",
+    "reporting",
+    "invitation",
+  ].includes(key)
+    ? z.boolean()
+    : key === "maintenance"
+      ? z.object({ enabled: z.boolean(), message: z.string().max(500) })
+      : key === "uploads"
+        ? z.object({
+            maxMB: z.number().positive().max(100),
+            types: z.array(z.string().max(10)).max(25),
+          })
+        : contentSchemas[key];
+  const value = parser.parse(req.body.value);
+  await Setting.updateOne({ key }, { value }, { upsert: true });
+  if (key === "announcement" && value.trim()) {
+    const users = User.find({ emailVerified: true, status: "active" })
+      .select("_id")
+      .cursor();
+    for await (const user of users) {
+      const notice = await Notification.create({
+        user: user.id,
+        kind: "announcement",
+        title: "Keep in Touch announcement",
+        body: value,
+        link: "/app/notifications",
+      });
+      emitUser(user.id, "notification", notice);
+    }
+  }
+  await audit(req, "configuration changed", key);
+  res.json({ success: true });
+});

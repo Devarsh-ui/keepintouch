@@ -1,0 +1,174 @@
+import {
+  Block,
+  Connection,
+  Conversation,
+  Member,
+  Notification,
+  PushSubscription,
+  User,
+} from "../models.js";
+import { env } from "../config.js";
+import { fail, pair, publicUser } from "../security.js";
+import webpush from "web-push";
+
+let io;
+export function setRealtime(server) {
+  io = server;
+}
+export function realtimeReady() {
+  return Boolean(io?.httpServer?.listening);
+}
+export function userOnline(user) {
+  return Boolean(io?.sockets.adapter.rooms.get(`user:${user}`)?.size);
+}
+export function emitUser(user, event, data) {
+  io?.to(`user:${user}`).emit(event, data);
+}
+export function emitSession(session, event, data) {
+  io?.to(`session:${session}`).emit(event, data);
+}
+export function emitOtherSessions(user, session, event, data) {
+  io?.to(`user:${user}`).except(`session:${session}`).emit(event, data);
+}
+export async function notify(user, kind, title, link, body = "") {
+  const target = await User.findById(user);
+  if (
+    !target ||
+    target.status !== "active" ||
+    target.notifications?.[kind] === false
+  )
+    return;
+  const notice = await Notification.create({
+    user,
+    kind,
+    title,
+    link,
+    body: target.notifications.previews ? body : "",
+  });
+  emitUser(user, "notification", notice);
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT)
+    return;
+  webpush.setVapidDetails(
+    env.VAPID_SUBJECT,
+    env.VAPID_PUBLIC_KEY,
+    env.VAPID_PRIVATE_KEY,
+  );
+  const subscriptions = await PushSubscription.find({ user });
+  await Promise.allSettled(
+    subscriptions.map(async (subscription) => {
+      try {
+        await webpush.sendNotification(
+          subscription.toObject(),
+          JSON.stringify({ title, body: notice.body, link }),
+        );
+      } catch (error) {
+        if ([404, 410].includes(error.statusCode))
+          await subscription.deleteOne();
+      }
+    }),
+  );
+}
+export async function blocked(a, b) {
+  return Boolean(
+    await Block.exists({
+      $or: [
+        { owner: a, target: b },
+        { owner: b, target: a },
+      ],
+    }),
+  );
+}
+export async function connected(a, b) {
+  return Boolean(
+    await Connection.exists({ pair: pair(a, b), state: "accepted" }),
+  );
+}
+export async function allowed(a, b, preference) {
+  if (String(a) === String(b) || (await blocked(a, b))) return false;
+  const target = await User.findById(b);
+  if (!target || target.status !== "active" || !target.emailVerified)
+    return false;
+  return (
+    target.privacy[preference] === "everyone" ||
+    (target.privacy[preference] === "connections" && (await connected(a, b)))
+  );
+}
+export async function visibleUser(viewer, target) {
+  if (
+    !target ||
+    target.status !== "active" ||
+    !target.emailVerified ||
+    (await blocked(viewer, target.id))
+  )
+    return null;
+  const isConnection =
+    String(viewer) === target.id || (await connected(viewer, target.id));
+  const can = (key) =>
+    target.privacy[key] === "everyone" ||
+    (target.privacy[key] === "connections" && isConnection) ||
+    String(viewer) === target.id;
+  return {
+    ...publicUser(target),
+    ...(can("avatar") && { avatar: target.avatar }),
+    ...(can("about") && { about: target.about }),
+    ...(can("lastSeen") && { lastSeen: target.lastSeen }),
+    ...(can("online") && {
+      availability: target.availability,
+      online: userOnline(target.id),
+    }),
+  };
+}
+export async function requireMember(user, conversationId, action) {
+  const [membership, conversation] = await Promise.all([
+    Member.findOne({ user, conversation: conversationId }),
+    Conversation.findById(conversationId),
+  ]);
+  if (!membership || !conversation || conversation.restricted)
+    fail(403, "Conversation unavailable");
+  if (
+    action &&
+    conversation.type === "group" &&
+    conversation.permissions[action] === "admins" &&
+    membership.role !== "admin"
+  )
+    fail(403, "Group administrator permission required");
+  if (action === "send" && conversation.type === "direct") {
+    const other = await Member.findOne({
+      conversation: conversationId,
+      user: { $ne: user },
+    });
+    if (
+      !other ||
+      (await blocked(user, other.user)) ||
+      !(await connected(user, other.user))
+    )
+      fail(403, "Messaging unavailable");
+  }
+  return { membership, conversation };
+}
+export async function directConversation(user, other) {
+  if (!(await connected(user, other)) || (await blocked(user, other)))
+    fail(403, "Connect with this person first");
+  const key = pair(user, other);
+  const conversation = await Conversation.findOneAndUpdate(
+    { pair: key },
+    { $setOnInsert: { type: "direct", pair: key, creator: user } },
+    { upsert: true, returnDocument: "after" },
+  );
+  await Member.bulkWrite(
+    [user, other].map((member) => ({
+      updateOne: {
+        filter: { conversation: conversation.id, user: member },
+        update: {
+          $setOnInsert: { conversation: conversation.id, user: member },
+        },
+        upsert: true,
+      },
+    })),
+  );
+  return conversation;
+}
+export async function broadcastConversation(conversation, event, data) {
+  const members = await Member.find({ conversation }).select("user");
+  for (const member of members) emitUser(member.user, event, data);
+}

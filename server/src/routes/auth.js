@@ -1,0 +1,348 @@
+import express from "express";
+import bcrypt from "bcrypt";
+import crypto from "node:crypto";
+import { rateLimit } from "express-rate-limit";
+import { z } from "zod";
+import { env } from "../config.js";
+import {
+  Audit,
+  Challenge,
+  Session,
+  Setting,
+  User,
+  PushSubscription,
+} from "../models.js";
+import {
+  accessToken,
+  auth,
+  email,
+  fail,
+  hash,
+  password,
+  phone,
+  pickUser,
+  same,
+  token,
+  username,
+} from "../security.js";
+import { sendEmail } from "../services/email.js";
+
+export const authRouter = express.Router();
+const limiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+});
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 15,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+});
+const accountLoginLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    typeof req.body?.identifier === "string"
+      ? hash(req.body.identifier.trim().toLowerCase())
+      : "invalid-identifier",
+});
+const cookie = {
+  httpOnly: true,
+  secure: env.NODE_ENV === "production",
+  sameSite: "strict",
+  path: "/api/auth",
+};
+const otp = z.string().regex(/^\d{6}$/);
+const registration = z
+  .object({
+    name: z.string().trim().min(2).max(80),
+    username,
+    email,
+    phone,
+    password,
+    confirmPassword: z.string(),
+    terms: z.literal(true),
+  })
+  .refine(
+    (value) => value.password === value.confirmPassword,
+    "Passwords must match",
+  );
+
+export async function issueChallenge(user, purpose, address = user.email) {
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+  const now = new Date();
+  const filter = {
+    user: user.id,
+    purpose,
+    $or: [
+      { sentAt: { $lte: new Date(Date.now() - 60_000) } },
+      { sentAt: { $exists: false } },
+    ],
+  };
+  let challenge;
+  try {
+    challenge = await Challenge.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          address,
+          digest: hash(`${user.id}:${purpose}:${code}`, env.OTP_HASH_SECRET),
+          attempts: 0,
+          sentAt: now,
+          expiresAt: new Date(Date.now() + 300_000),
+        },
+      },
+      { upsert: true, returnDocument: "after" },
+    );
+  } catch (error) {
+    if (error.code === 11000)
+      fail(429, "Wait 60 seconds before requesting another code");
+    throw error;
+  }
+  try {
+    await sendEmail(
+      address,
+      "Your verification code",
+      `Your code is ${code}. It expires in 5 minutes.`,
+      purpose,
+    );
+  } catch (error) {
+    await Challenge.deleteOne({ _id: challenge.id, sentAt: now });
+    throw error;
+  }
+}
+
+export async function consumeChallenge(user, purpose, code) {
+  const record = await Challenge.findOneAndUpdate(
+    {
+      user: user.id,
+      purpose,
+      expiresAt: { $gt: new Date() },
+      attempts: { $lt: 5 },
+    },
+    { $inc: { attempts: 1 } },
+    { returnDocument: "after" },
+  );
+  if (
+    !record ||
+    !same(
+      record.digest,
+      hash(`${user.id}:${purpose}:${code}`, env.OTP_HASH_SECRET),
+    )
+  )
+    fail(400, "Invalid or expired verification code");
+  const consumed = await Challenge.findOneAndDelete({
+    _id: record.id,
+    digest: record.digest,
+    sentAt: record.sentAt,
+  });
+  if (!consumed) fail(400, "Invalid or expired verification code");
+  return consumed;
+}
+
+function refreshToken(sessionId) {
+  const nonce = token();
+  return `${nonce}.${hash(`${sessionId}:${nonce}`)}`;
+}
+
+async function newSession(user, req, res, remember = false) {
+  const duration = (remember ? 30 : 1) * 86400000;
+  const session = new Session({
+    user: user.id,
+    remember,
+    device: (req.get("user-agent") || "Unknown device").slice(0, 250),
+    authenticatedAt: new Date(),
+    expiresAt: new Date(Date.now() + duration),
+  });
+  const refresh = refreshToken(session.id);
+  session.digest = hash(refresh);
+  await session.save();
+  res.cookie("kit_refresh", `${session.id}.${refresh}`, {
+    ...cookie,
+    ...(remember ? { maxAge: duration } : {}),
+  });
+  return { user: pickUser(user), accessToken: accessToken(user, session) };
+}
+
+authRouter.post("/register", limiter, async (req, res) => {
+  if ((await Setting.findOne({ key: "registration" }))?.value === false)
+    fail(503, "Registration is currently closed");
+  const { confirmPassword, terms, ...data } = registration.parse(req.body);
+  if (
+    await User.exists({
+      $or: [
+        { email: data.email },
+        { username: data.username },
+        { phone: data.phone },
+      ],
+    })
+  )
+    fail(409, "Account details are already registered");
+  const user = await User.create({
+    ...data,
+    password: await bcrypt.hash(data.password, 12),
+    termsAcceptedAt: new Date(),
+  });
+  await issueChallenge(user, "registration");
+  res.status(201).json({ message: "Check your email for a verification code" });
+});
+authRouter.post("/verify", otpLimiter, async (req, res) => {
+  const data = z.object({ email, code: otp }).parse(req.body);
+  const user = await User.findOne({
+    email: data.email,
+    emailVerified: false,
+    status: "active",
+  });
+  if (!user) fail(400, "Invalid or expired verification code");
+  await consumeChallenge(user, "registration", data.code);
+  user.emailVerified = true;
+  await user.save();
+  res.json(await newSession(user, req, res));
+});
+authRouter.post("/resend", otpLimiter, async (req, res) => {
+  const data = z
+    .object({
+      email,
+      purpose: z.enum(["registration", "reset"]).default("registration"),
+    })
+    .parse(req.body);
+  const user = await User.findOne({
+    email: data.email,
+    emailVerified: data.purpose === "reset",
+    status: "active",
+  });
+  if (user) await issueChallenge(user, data.purpose);
+  res.json({ message: "If eligible, a verification code has been sent" });
+});
+const dummyHash = await bcrypt.hash("Invalid-account-password-000!", 12);
+authRouter.post("/login", limiter, accountLoginLimiter, async (req, res) => {
+  const data = z
+    .object({
+      identifier: z.string().trim().min(1).max(254),
+      password: z.string().max(72),
+      remember: z.boolean().default(false),
+    })
+    .parse(req.body);
+  const identifier = data.identifier.toLowerCase();
+  const user = await User.findOne({
+    $or: [{ email: identifier }, { username: identifier }],
+  }).select("+password");
+  const valid = await bcrypt.compare(
+    data.password,
+    user?.password || dummyHash,
+  );
+  if (!user || !valid) fail(401, "Invalid login details");
+  if (user.status !== "active") fail(403, "Account restricted");
+  if (!user.emailVerified) fail(403, "Verify your email before signing in");
+  if (user.role === "admin")
+    await Audit.create({ actor: user.id, action: "admin login" });
+  res.json(await newSession(user, req, res, data.remember));
+});
+authRouter.post("/refresh", limiter, async (req, res) => {
+  const [sid, nonce, signature] = (req.cookies.kit_refresh || "").split(".");
+  if (
+    !sid ||
+    !nonce ||
+    !signature ||
+    !/^[a-f0-9]{24}$/.test(sid) ||
+    !same(signature, hash(`${sid}:${nonce}`))
+  )
+    fail(401, "Session expired");
+  const refresh = `${nonce}.${signature}`;
+  const digest = hash(refresh);
+  const session = await Session.findOne({
+    _id: sid,
+    revokedAt: null,
+    expiresAt: { $gt: new Date() },
+  });
+  if (!session) fail(401, "Session expired");
+  if (!same(session.digest, digest)) {
+    await Session.updateOne({ _id: sid }, { revokedAt: new Date() });
+    await PushSubscription.deleteMany({ session: sid });
+    fail(401, "Session expired");
+  }
+  const user = await User.findById(session.user);
+  if (!user || user.status !== "active" || !user.emailVerified)
+    fail(401, "Session expired");
+  const next = refreshToken(sid);
+  const rotated = await Session.findOneAndUpdate(
+    { _id: sid, digest, revokedAt: null },
+    { digest: hash(next) },
+    { returnDocument: "after" },
+  );
+  if (!rotated) fail(401, "Session expired");
+  res.cookie("kit_refresh", `${sid}.${next}`, {
+    ...cookie,
+    ...(session.remember
+      ? { maxAge: session.expiresAt.getTime() - Date.now() }
+      : {}),
+  });
+  res.json({ user: pickUser(user), accessToken: accessToken(user, rotated) });
+});
+authRouter.post("/forgot", otpLimiter, async (req, res) => {
+  const address = email.parse(req.body.email);
+  const user = await User.findOne({
+    email: address,
+    emailVerified: true,
+    status: "active",
+  });
+  if (user) {
+    try {
+      await issueChallenge(user, "reset");
+    } catch (error) {
+      if (![429, 503].includes(error.status)) throw error;
+    }
+  }
+  res.json({ message: "If eligible, a recovery code has been sent" });
+});
+authRouter.post("/reset", otpLimiter, async (req, res) => {
+  const data = z.object({ email, code: otp, password }).parse(req.body);
+  const user = await User.findOne({
+    email: data.email,
+    emailVerified: true,
+    status: "active",
+  });
+  if (!user) fail(400, "Invalid or expired verification code");
+  await consumeChallenge(user, "reset", data.code);
+  await User.updateOne(
+    { _id: user.id },
+    { password: await bcrypt.hash(data.password, 12) },
+  );
+  await Session.updateMany(
+    { user: user.id, revokedAt: null },
+    { revokedAt: new Date() },
+  );
+  await PushSubscription.deleteMany({ user: user.id });
+  await sendEmail(
+    user.email,
+    "Password changed",
+    "Your Keep in Touch password was updated and existing sessions have been revoked.",
+    "security",
+  ).catch(() => {});
+  res.json({ message: "Password updated. Sign in again." });
+});
+authRouter.post("/logout", auth, async (req, res) => {
+  await Session.updateOne({ _id: req.session.id }, { revokedAt: new Date() });
+  await PushSubscription.deleteMany({ session: req.session.id });
+  res.clearCookie("kit_refresh", cookie).json({ success: true });
+});
+authRouter.post("/logout-all", auth, async (req, res) => {
+  await Session.updateMany({ user: req.user.id }, { revokedAt: new Date() });
+  await PushSubscription.deleteMany({ user: req.user.id });
+  res.clearCookie("kit_refresh", cookie).json({ success: true });
+});
+authRouter.post("/reauthenticate", auth, limiter, async (req, res) => {
+  const value = z.string().max(72).parse(req.body.password);
+  const user = await User.findById(req.user.id).select("+password");
+  if (!(await bcrypt.compare(value, user.password)))
+    fail(401, "Invalid password");
+  await Session.updateOne(
+    { _id: req.session.id },
+    { authenticatedAt: new Date() },
+  );
+  res.json({ success: true });
+});
