@@ -27,7 +27,7 @@ export function attachSockets(server) {
       socket.data.auth = await authenticate(socket.handshake.auth.token);
       if (
         socket.handshake.headers.origin &&
-        !allowedOrigin(socket.handshake.headers.origin)
+        !allowedOrigin(socket.handshake.headers.origin, socket.handshake)
       )
         throw new Error();
       next();

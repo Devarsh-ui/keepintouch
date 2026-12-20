@@ -126,21 +126,30 @@ export function recent(req) {
     fail(403, "Reauthenticate to continue");
 }
 export const pair = (a, b) => [String(a), String(b)].sort().join(":");
-export function allowedOrigin(origin) {
+export function allowedOrigin(origin, req) {
   if (!origin) return true;
+  let parsed;
   try {
-    if (origin === new URL(env.CLIENT_URL).origin) return true;
-  } catch {}
-  if (env.NODE_ENV === "development") {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  for (const configured of [env.CLIENT_URL, env.SERVER_URL]) {
     try {
-      const { protocol, hostname } = new URL(origin);
-      return (
-        (protocol === "http:" || protocol === "https:") &&
-        (hostname === "localhost" || hostname === "127.0.0.1")
-      );
-    } catch {
-      return false;
-    }
+      if (configured && parsed.origin === new URL(configured).origin)
+        return true;
+    } catch {}
+  }
+  const host = req?.get?.("host") || req?.headers?.host;
+  if (host && parsed.host === host) {
+    if (env.NODE_ENV !== "production" || parsed.protocol === "https:")
+      return true;
+  }
+  if (env.NODE_ENV === "development") {
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    );
   }
   return false;
 }

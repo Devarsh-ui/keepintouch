@@ -52,10 +52,12 @@ app.use(
   }),
 );
 app.use(
-  cors({
-    origin: (origin, callback) => callback(null, allowedOrigin(origin)),
-    credentials: true,
-  }),
+  cors((req, callback) =>
+    callback(null, {
+      origin: allowedOrigin(req.get("origin"), req),
+      credentials: true,
+    }),
+  ),
 );
 app.use(express.json({ limit: "128kb" }), cookieParser());
 app.use(
@@ -72,7 +74,7 @@ app.use("/api", (req, res, next) => {
   if (
     !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
     req.get("origin") &&
-    !allowedOrigin(req.get("origin"))
+    !allowedOrigin(req.get("origin"), req)
   )
     fail(403, "Origin denied");
   next();
