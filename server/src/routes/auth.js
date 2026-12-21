@@ -172,7 +172,11 @@ async function newSession(user, req, res, remember = false, pwa = false) {
     ...cookie,
     ...(cookieMaxAge ? { maxAge: cookieMaxAge } : {}),
   });
-  return { user: pickUser(user), accessToken: accessToken(user, session) };
+  return {
+    user: pickUser(user),
+    accessToken: accessToken(user, session),
+    ...(persistent ? { refreshToken: `${session.id}.${refresh}` } : {}),
+  };
 }
 
 authRouter.post("/register", limiter, async (req, res) => {
@@ -252,8 +256,21 @@ authRouter.post("/login", limiter, accountLoginLimiter, async (req, res) => {
     await Audit.create({ actor: user.id, action: "admin login" });
   res.json(await newSession(user, req, res, data.remember, data.pwa));
 });
-authRouter.post("/refresh", limiter, async (req, res) => {
-  const [sid, nonce, signature] = (req.cookies.kit_refresh || "").split(".");
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 120,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many refresh attempts, try again shortly" },
+});
+
+const PWA_ROTATION_GRACE_MS = 5 * 60_000;
+
+authRouter.post("/refresh", refreshLimiter, async (req, res) => {
+  const rawToken =
+    req.cookies.kit_refresh ||
+    (typeof req.body?.refreshToken === "string" ? req.body.refreshToken : "");
+  const [sid, nonce, signature] = rawToken.split(".");
   if (
     !sid ||
     !nonce ||
@@ -270,7 +287,15 @@ authRouter.post("/refresh", limiter, async (req, res) => {
     expiresAt: { $gt: new Date() },
   });
   if (!session) fail(401, "Session expired");
-  if (!same(session.digest, digest)) {
+  const matchesCurrent = same(session.digest, digest);
+  const matchesGrace =
+    !matchesCurrent &&
+    Boolean(session.pwa) &&
+    Boolean(session.prevDigest) &&
+    Boolean(session.rotatedAt) &&
+    Date.now() - session.rotatedAt.getTime() < PWA_ROTATION_GRACE_MS &&
+    same(session.prevDigest, digest);
+  if (!matchesCurrent && !matchesGrace) {
     await Session.updateOne({ _id: sid }, { revokedAt: new Date() });
     await PushSubscription.deleteMany({ session: sid });
     fail(401, "Session expired");
@@ -283,11 +308,20 @@ authRouter.post("/refresh", limiter, async (req, res) => {
   const nextExpires = isPwa
     ? new Date(Date.now() + 3650 * 86400000)
     : session.expiresAt;
+  const expectedDigest = matchesCurrent ? digest : session.digest;
   const rotated = await Session.findOneAndUpdate(
-    { _id: sid, digest, revokedAt: null },
+    { _id: sid, digest: expectedDigest, revokedAt: null },
     {
       digest: hash(next),
-      ...(isPwa ? { pwa: true, remember: true, expiresAt: nextExpires } : {}),
+      ...(isPwa
+        ? {
+            prevDigest: expectedDigest,
+            rotatedAt: new Date(),
+            pwa: true,
+            remember: true,
+            expiresAt: nextExpires,
+          }
+        : {}),
     },
     { returnDocument: "after" },
   );
@@ -301,7 +335,11 @@ authRouter.post("/refresh", limiter, async (req, res) => {
     ...cookie,
     ...(cookieMaxAge ? { maxAge: cookieMaxAge } : {}),
   });
-  res.json({ user: pickUser(user), accessToken: accessToken(user, rotated) });
+  res.json({
+    user: pickUser(user),
+    accessToken: accessToken(user, rotated),
+    ...(isPwa ? { refreshToken: `${sid}.${next}` } : {}),
+  });
 });
 authRouter.post("/forgot", otpLimiter, async (req, res) => {
   const address = email.parse(req.body.email);

@@ -1,14 +1,23 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { Mic, Pause, Send, Trash2 } from "lucide-react";
 import { showError } from "../store";
 
 const BAR_COUNT = 28;
 
-export function VoiceRecorder({ send, disabled, onActiveChange }) {
+export const VoiceRecorder = forwardRef(function VoiceRecorder(
+  { send, disabled, onActiveChange },
+  ref,
+) {
   const recorder = useRef(null);
   const stream = useRef(null);
   const chunks = useRef([]);
-  const modeRef = useRef("discard"); // "discard" | "send"
+  const modeRef = useRef("discard");
   const audioCtxRef = useRef(null);
   const rafRef = useRef(null);
 
@@ -100,7 +109,8 @@ export function VoiceRecorder({ send, disabled, onActiveChange }) {
       recorder.current.onstop = async () => {
         stopMeter();
         stream.current?.getTracks().forEach((track) => track.stop());
-        const shouldSend = modeRef.current === "send" && chunks.current.length > 0;
+        const shouldSend =
+          modeRef.current === "send" && chunks.current.length > 0;
         const recordedType = recorder.current?.mimeType || "audio/webm";
         const collected = [...chunks.current];
         chunks.current = [];
@@ -140,6 +150,8 @@ export function VoiceRecorder({ send, disabled, onActiveChange }) {
     }
   }
 
+  useImperativeHandle(ref, () => ({ start }), [disabled, recording, sending]);
+
   function finish(mode) {
     modeRef.current = mode;
     if (recorder.current?.state && recorder.current.state !== "inactive") {
@@ -164,23 +176,14 @@ export function VoiceRecorder({ send, disabled, onActiveChange }) {
     }
   }
 
-  if (!recording) {
-    return (
-      <button
-        type="button"
-        className="send-button mic-action"
-        disabled={disabled || sending}
-        onClick={start}
-        aria-label="Record voice message"
-        title="Voice message"
-      >
-        <Mic size={20} />
-      </button>
-    );
-  }
+  if (!recording) return null;
 
   return (
-    <div className="whatsapp-voice-bar" role="region" aria-label="Voice recording">
+    <div
+      className="whatsapp-voice-bar"
+      role="region"
+      aria-label="Voice recording"
+    >
       <button
         type="button"
         className="voice-trash-btn"
@@ -190,7 +193,10 @@ export function VoiceRecorder({ send, disabled, onActiveChange }) {
       >
         <Trash2 size={20} />
       </button>
-      <span className={`record-dot ${paused ? "paused" : ""}`} aria-hidden="true" />
+      <span
+        className={`record-dot ${paused ? "paused" : ""}`}
+        aria-hidden="true"
+      />
       <span className="voice-timer">
         {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
       </span>
@@ -226,4 +232,4 @@ export function VoiceRecorder({ send, disabled, onActiveChange }) {
       </button>
     </div>
   );
-}
+});

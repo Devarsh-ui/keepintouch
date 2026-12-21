@@ -82,6 +82,8 @@ export const Challenge = model(
 export const Session = model("Session", {
   user: id("User", { required: true, index: true }),
   digest: String,
+  prevDigest: String,
+  rotatedAt: Date,
   device: String,
   authenticatedAt: Date,
   expiresAt: { type: Date, expires: 0 },

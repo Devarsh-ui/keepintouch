@@ -728,6 +728,7 @@ export function Chats({ groupsOnly = false }) {
   const [reply, setReply] = useState(null);
   const [modal, setModal] = useState(null);
   const [voiceActive, setVoiceActive] = useState(false);
+  const voiceRef = useRef(null);
   const composerRef = useRef(null);
   const focusComposer = () => setTimeout(() => composerRef.current?.focus(), 40);
   const [mediaViewer, setMediaViewer] = useState(null);
@@ -1229,15 +1230,21 @@ export function Chats({ groupsOnly = false }) {
   function submit(event) {
     event.preventDefault();
     if (uploading) return;
+    if (!file && !text.trim()) {
+      voiceRef.current?.start();
+      return;
+    }
     if (file) {
       upload(file).catch(() => {});
       return;
     }
-    if (!text.trim()) return;
     send({ text: text.trim(), replyTo: reply?._id });
     setText("");
     setReply(null);
     emit("typing", { conversation: id, typing: false }).catch(() => {});
+    requestAnimationFrame(() =>
+      composerRef.current?.focus({ preventScroll: true }),
+    );
   }
   const select = (messageId) =>
     setSelected((old) =>
@@ -1469,6 +1476,90 @@ export function Chats({ groupsOnly = false }) {
           )
         ) : (
           <>
+            {selected.length > 0 ? (() => {
+              const selectedMessages = messages.filter((row) =>
+                selected.includes(row._id),
+              );
+              const single =
+                selectedMessages.length === 1 ? selectedMessages[0] : null;
+              const allOwnActive =
+                selectedMessages.length > 0 &&
+                selectedMessages.every(
+                  (row) => row.sender?._id === user._id && !row.deletedAt,
+                );
+              return (
+                <div className="chat-header selection-header">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => setSelected([])}
+                    aria-label="Cancel selection"
+                  >
+                    <X size={21} />
+                  </button>
+                  <strong className="selection-count">{selected.length}</strong>
+                  <div className="selection-actions">
+                    {single && !single.deletedAt && (
+                      <>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => {
+                            messageAction(single, "reply");
+                            setSelected([]);
+                          }}
+                          aria-label="Reply"
+                          title="Reply"
+                        >
+                          <Reply size={20} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => {
+                            setModal({ type: "forward", message: single });
+                            setSelected([]);
+                          }}
+                          aria-label="Forward"
+                          title="Forward"
+                        >
+                          <Forward size={20} />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() =>
+                        setModal({
+                          type: "deleteSelected",
+                          ids: [...selected],
+                          allOwn: allOwnActive,
+                        })
+                      }
+                      aria-label="Delete selected messages"
+                      title="Delete"
+                    >
+                      <Trash2 size={20} />
+                    </button>
+                    {single && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => {
+                          setModal({ type: "message", message: single });
+                          setSelected([]);
+                        }}
+                        aria-label="More message actions"
+                        title="More"
+                      >
+                        <Ellipsis size={20} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })() : (
             <div className="chat-header">
               <button
                 className="icon-button mobile-back"
@@ -1573,6 +1664,7 @@ export function Chats({ groupsOnly = false }) {
                 <Info size={21} />
               </button>
             </div>
+            )}
             {(chatSearchOpen || appliedSearch.current) && (
               <div className="chat-inline-search">
                 <Search size={16} />
@@ -1757,173 +1849,6 @@ export function Chats({ groupsOnly = false }) {
                 </button>
               )}
             </div>
-            {selected.length > 0 && (() => {
-              const selectedMessages = messages.filter((row) =>
-                selected.includes(row._id),
-              );
-              const single =
-                selectedMessages.length === 1 ? selectedMessages[0] : null;
-              const allOwnActive =
-                selectedMessages.length > 0 &&
-                selectedMessages.every(
-                  (row) => row.sender?._id === user._id && !row.deletedAt,
-                );
-              return (
-                <div className="selection-bar-wrap">
-                  {single && !single.deletedAt && (
-                    <div className="selection-reactions">
-                      {["❤️", "👍", "😂", "😮", "😢", "🙏"].map((value) => {
-                        const myReaction = single.reactions?.some(
-                          (row) =>
-                            String(row.user) === String(user._id) &&
-                            row.emoji === value,
-                        );
-                        return (
-                          <button
-                            key={value}
-                            type="button"
-                            className={myReaction ? "active" : ""}
-                            onClick={async () => {
-                              await messageAction(single, "react", {
-                                emoji: myReaction ? "" : value,
-                              });
-                              setSelected([]);
-                            }}
-                          >
-                            {value}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  <div className="selection-bar">
-                    <strong>{selected.length} selected</strong>
-                    <div className="selection-actions">
-                      {single && !single.deletedAt && (
-                        <>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            onClick={() => {
-                              messageAction(single, "reply");
-                              setSelected([]);
-                            }}
-                            aria-label="Reply"
-                            title="Reply"
-                          >
-                            <Reply size={18} />
-                          </button>
-                          {single.text && !isPwaStandalone() && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              onClick={async () => {
-                                await messageAction(single, "copy");
-                                setSelected([]);
-                              }}
-                              aria-label="Copy"
-                              title="Copy"
-                            >
-                              <Copy size={17} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-button"
-                            onClick={() => {
-                              setModal({ type: "forward", message: single });
-                              setSelected([]);
-                            }}
-                            aria-label="Forward"
-                            title="Forward"
-                          >
-                            <Forward size={18} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            onClick={() => {
-                              setModal({ type: "report", message: single });
-                              setSelected([]);
-                            }}
-                            aria-label="Report"
-                            title="Report"
-                          >
-                            <Flag size={17} />
-                          </button>
-                        </>
-                      )}
-                      {allOwnActive && (
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={async () => {
-                            try {
-                              for (const messageId of selected) {
-                                await request(
-                                  "patch",
-                                  `/chat/messages/${messageId}`,
-                                  { action: "delete" },
-                                );
-                              }
-                              updateMessages((old) =>
-                                old.map((row) =>
-                                  selected.includes(row._id)
-                                    ? {
-                                        ...row,
-                                        deletedAt: new Date().toISOString(),
-                                        text: "",
-                                        media: null,
-                                      }
-                                    : row,
-                                ),
-                              );
-                              setSelected([]);
-                            } catch (err) {
-                              showError(err);
-                            }
-                          }}
-                        >
-                          <Trash2 size={15} /> Delete for all
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={async () => {
-                          try {
-                            for (const messageId of selected) {
-                              await request(
-                                "patch",
-                                `/chat/messages/${messageId}`,
-                                { action: "hide" },
-                              );
-                            }
-                            updateMessages((old) =>
-                              old.filter((row) => !selected.includes(row._id)),
-                            );
-                            setSelected([]);
-                          } catch (err) {
-                            showError(err);
-                          }
-                        }}
-                      >
-                        <Trash2 size={15} /> Delete for me
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        onClick={() => setSelected([])}
-                        aria-label="Clear selection"
-                        title="Cancel selection"
-                      >
-                        <X size={18} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
             {directDisconnected ? (
               <div className="composer disconnected-banner">
                 <span>
@@ -2040,6 +1965,7 @@ export function Chats({ groupsOnly = false }) {
                       <button
                         type="button"
                         className="icon-button"
+                        onPointerDown={(e) => e.preventDefault()}
                         onClick={() => setEmoji(!emoji)}
                         aria-label="Emoji selector"
                       >
@@ -2064,9 +1990,15 @@ export function Chats({ groupsOnly = false }) {
                             <button
                               type="button"
                               key={value}
+                              onPointerDown={(e) => e.preventDefault()}
                               onClick={() => {
                                 type(text + value);
                                 setEmoji(false);
+                                requestAnimationFrame(() =>
+                                  composerRef.current?.focus({
+                                    preventScroll: true,
+                                  }),
+                                );
                               }}
                             >
                               {value}
@@ -2091,22 +2023,36 @@ export function Chats({ groupsOnly = false }) {
                     />
                   </>
                 )}
-                {!voiceActive && (text.trim() || file) ? (
+                {!voiceActive && (
                   <button
+                    type="submit"
                     className="send-button"
                     disabled={uploading}
-                    aria-label="Send message"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    aria-label={
+                      text.trim() || file
+                        ? "Send message"
+                        : "Record voice message"
+                    }
+                    title={
+                      text.trim() || file ? "Send message" : "Voice message"
+                    }
                   >
-                    <Send size={20} />
+                    {text.trim() || file ? (
+                      <Send size={20} />
+                    ) : (
+                      <Mic size={20} />
+                    )}
                   </button>
-                ) : (
-                  <VoiceRecorder
-                    key={id}
-                    disabled={uploading}
-                    send={upload}
-                    onActiveChange={setVoiceActive}
-                  />
                 )}
+                <VoiceRecorder
+                  ref={voiceRef}
+                  key={id}
+                  disabled={uploading}
+                  send={upload}
+                  onActiveChange={setVoiceActive}
+                />
               </div>
             </form>
             )}
@@ -2469,8 +2415,10 @@ export function Chats({ groupsOnly = false }) {
               ? "Message actions"
               : modal.type === "edit"
                 ? "Edit message"
-                : modal.type === "delete"
-                  ? "Delete message?"
+                : modal.type === "delete" || modal.type === "deleteSelected"
+                  ? modal.ids?.length > 1
+                    ? `Delete ${modal.ids.length} messages?`
+                    : "Delete message?"
                   : modal.type === "group"
                     ? "Create a group"
                     : modal.type === "new"
@@ -2706,6 +2654,87 @@ export function Chats({ groupsOnly = false }) {
                     : modal.mode === "delete"
                       ? "Delete for everyone"
                       : "Delete for me"}
+                </button>
+              </div>
+            </div>
+          )}
+          {modal.type === "deleteSelected" && (
+            <div>
+              <p>
+                {modal.allOwn
+                  ? `Delete ${modal.ids.length} selected message${modal.ids.length > 1 ? "s" : ""} for everyone or just for yourself?`
+                  : `Remove ${modal.ids.length} selected message${modal.ids.length > 1 ? "s" : ""} from your conversation?`}
+              </p>
+              <div className="d-flex flex-wrap justify-content-end gap-2">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setModal(null)}
+                >
+                  Cancel
+                </button>
+                {modal.allOwn && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={actionPending}
+                    onClick={async () => {
+                      setActionPending(true);
+                      try {
+                        for (const messageId of modal.ids) {
+                          await request("patch", `/chat/messages/${messageId}`, {
+                            action: "delete",
+                          });
+                        }
+                        updateMessages((old) =>
+                          old.map((row) =>
+                            modal.ids.includes(row._id)
+                              ? {
+                                  ...row,
+                                  deletedAt: new Date().toISOString(),
+                                  text: "",
+                                  media: null,
+                                }
+                              : row,
+                          ),
+                        );
+                        setSelected([]);
+                        setModal(null);
+                      } catch (err) {
+                        showError(err);
+                      } finally {
+                        setActionPending(false);
+                      }
+                    }}
+                  >
+                    Delete for everyone
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={actionPending}
+                  onClick={async () => {
+                    setActionPending(true);
+                    try {
+                      for (const messageId of modal.ids) {
+                        await request("patch", `/chat/messages/${messageId}`, {
+                          action: "hide",
+                        });
+                      }
+                      updateMessages((old) =>
+                        old.filter((row) => !modal.ids.includes(row._id)),
+                      );
+                      setSelected([]);
+                      setModal(null);
+                    } catch (err) {
+                      showError(err);
+                    } finally {
+                      setActionPending(false);
+                    }
+                  }}
+                >
+                  Delete for me
                 </button>
               </div>
             </div>

@@ -3,6 +3,7 @@ import axios from "axios";
 import { io } from "socket.io-client";
 
 const PWA_USER_KEY = "kit-pwa-user";
+const PWA_REFRESH_KEY = "kit-pwa-refresh";
 
 export function isPwaStandalone() {
   if (typeof window === "undefined") return false;
@@ -32,6 +33,25 @@ function writeCachedPwaUser(user) {
   } catch {}
 }
 
+function readCachedPwaRefresh() {
+  if (!isPwaStandalone()) return "";
+  try {
+    return localStorage.getItem(PWA_REFRESH_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeCachedPwaRefresh(refreshToken) {
+  try {
+    if (refreshToken && isPwaStandalone()) {
+      localStorage.setItem(PWA_REFRESH_KEY, refreshToken);
+    } else if (!refreshToken) {
+      localStorage.removeItem(PWA_REFRESH_KEY);
+    }
+  } catch {}
+}
+
 const slice = createSlice({
   name: "app",
   initialState: {
@@ -50,8 +70,11 @@ const slice = createSlice({
       if (state.user) {
         state.theme = state.user.theme || "system";
         writeCachedPwaUser(state.user);
+        if (action.payload?.refreshToken)
+          writeCachedPwaRefresh(action.payload.refreshToken);
       } else {
         writeCachedPwaUser(null);
+        writeCachedPwaRefresh(null);
       }
     },
     offlineReady(state, action) {
@@ -102,12 +125,15 @@ let lastRefreshed = 0;
 export const lastRefreshAt = () => lastRefreshed;
 
 export async function refresh() {
-  const requestRefresh = () =>
-    api.post(
+  const requestRefresh = () => {
+    const pwa = isPwaStandalone();
+    const cachedRefresh = pwa ? readCachedPwaRefresh() : "";
+    return api.post(
       "/auth/refresh",
-      { pwa: isPwaStandalone() },
-      { skipRefresh: true, timeout: 15000 },
+      { pwa, ...(cachedRefresh ? { refreshToken: cachedRefresh } : {}) },
+      { skipRefresh: true, timeout: 45000 },
     );
+  };
   if (!refreshPromise)
     refreshPromise = (
       navigator.locks
@@ -181,5 +207,6 @@ export function clearSession() {
   socket.disconnect();
   sessionStorage.removeItem("kit-invite");
   writeCachedPwaUser(null);
+  writeCachedPwaRefresh(null);
   store.dispatch(session(null));
 }

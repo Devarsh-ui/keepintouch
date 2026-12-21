@@ -832,6 +832,7 @@ test(
         pwa: true,
       });
       assert.equal(pwaLogin.status, 200);
+      assert.ok(pwaLogin.data.refreshToken);
       const bobSessions = await req("get", "/users/sessions", undefined, pwaLogin.data.accessToken);
       const currentPwa = bobSessions.data.find((s) => s.current);
       const webSession = bobSessions.data.find((s) => !s.current);
@@ -839,9 +840,21 @@ test(
       assert.equal(webSession.pwa, false);
       assert.ok(new Date(currentPwa.expiresAt).getTime() - Date.now() > 365 * 86400000);
       assert.ok(new Date(webSession.expiresAt).getTime() - Date.now() <= 2 * 86400000);
-      const pwaRefresh = await req("post", "/auth/refresh", { pwa: true }, undefined, pwaLogin.cookie);
+      // Body-based refresh without cookie + rotation grace window should keep PWA session alive
+      const pwaRefresh = await req("post", "/auth/refresh", {
+        pwa: true,
+        refreshToken: pwaLogin.data.refreshToken,
+      });
       assert.equal(pwaRefresh.status, 200);
-      const afterPwaRefresh = await req("get", "/users/sessions", undefined, pwaRefresh.data.accessToken);
+      assert.ok(pwaRefresh.data.refreshToken);
+      assert.notEqual(pwaRefresh.data.refreshToken, pwaLogin.data.refreshToken);
+      const pwaGraceRetry = await req("post", "/auth/refresh", {
+        pwa: true,
+        refreshToken: pwaLogin.data.refreshToken,
+      });
+      assert.equal(pwaGraceRetry.status, 200);
+      assert.ok(pwaGraceRetry.data.refreshToken);
+      const afterPwaRefresh = await req("get", "/users/sessions", undefined, pwaGraceRetry.data.accessToken);
       assert.equal(afterPwaRefresh.data.find((s) => s.current).pwa, true);
       const refreshed = await req(
         "post",

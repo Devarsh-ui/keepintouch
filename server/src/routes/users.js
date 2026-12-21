@@ -152,7 +152,7 @@ userRouter.delete("/sessions/:id", async (req, res) => {
     { revokedAt: new Date() },
   );
   await PushSubscription.deleteMany({ session: id, user: req.user.id });
-  emitSession(id, "revoked");
+  emitSession(id, "session:revoked");
   res.json({ success: true });
 });
 export async function deleteAccount(user) {

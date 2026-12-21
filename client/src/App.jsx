@@ -96,11 +96,27 @@ function ServiceWorker() {
       viewport.setAttribute(
         "content",
         pwa
-          ? "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
-          : "width=device-width, initial-scale=1, viewport-fit=cover",
+          ? "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+          : "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
       );
     }
-    if (!pwa) return;
+    const syncAppHeight = () => {
+      const vv = window.visualViewport;
+      const height = Math.round(vv?.height || window.innerHeight);
+      document.documentElement.style.setProperty("--app-height", `${height}px`);
+      if (vv?.offsetTop) window.scrollTo(0, 0);
+    };
+    syncAppHeight();
+    window.addEventListener("resize", syncAppHeight);
+    window.visualViewport?.addEventListener("resize", syncAppHeight);
+    window.visualViewport?.addEventListener("scroll", syncAppHeight);
+    if (!pwa) {
+      return () => {
+        window.removeEventListener("resize", syncAppHeight);
+        window.visualViewport?.removeEventListener("resize", syncAppHeight);
+        window.visualViewport?.removeEventListener("scroll", syncAppHeight);
+      };
+    }
     const isEditable = (target) =>
       Boolean(target?.closest?.("input, textarea, [contenteditable='true']"));
     const blockCopySelect = (event) => {
@@ -139,6 +155,9 @@ function ServiceWorker() {
     document.addEventListener("gesturestart", blockGesture, { passive: false });
     document.addEventListener("gesturechange", blockGesture, { passive: false });
     return () => {
+      window.removeEventListener("resize", syncAppHeight);
+      window.visualViewport?.removeEventListener("resize", syncAppHeight);
+      window.visualViewport?.removeEventListener("scroll", syncAppHeight);
       document.removeEventListener("selectstart", blockCopySelect);
       document.removeEventListener("copy", blockCopySelect);
       document.removeEventListener("cut", blockCopySelect);
@@ -227,14 +246,17 @@ function Runtime() {
     }
     if (socket.connected) socket.emit("auth:refresh", { token });
     else socket.connect();
-    const timer = setInterval(() => refresh().catch(() => {}), 8 * 60000);
+    const timer = setInterval(
+      () => refresh().catch(() => {}),
+      (isPwaStandalone() ? 4 * 60 : 8) * 60000,
+    );
     return () => clearInterval(timer);
   }, [token]);
   useEffect(() => {
     const reconnectIfReady = () => {
       const state = store.getState();
       if (!navigator.onLine || !state.user) return;
-      if (!state.token || Date.now() - lastRefreshAt() > 5 * 60_000) {
+      if (!state.token || Date.now() - lastRefreshAt() > 4 * 60_000) {
         refresh()
           .then((data) => {
             if (data?.accessToken && !socket.connected) socket.connect();
