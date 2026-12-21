@@ -1013,48 +1013,6 @@ small,
   color: var(--accent);
   font-weight: 600;
 }
-.update-banner {
-  position: fixed;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 125;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - 24px);
-  padding: 8px 12px 8px 16px;
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  font-size: 13px;
-}
-body.has-call-bar .update-banner {
-  top: 56px;
-}
-.update-banner-action {
-  border: 0;
-  background: var(--accent);
-  color: #fff;
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.update-banner-close {
-  border: 0;
-  background: var(--surface-2);
-  color: var(--secondary);
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
 .app-toast {
   position: fixed;
   right: 24px;
@@ -1076,24 +1034,58 @@ body.has-call-bar .update-banner {
 }
 .dynamic-island {
   position: fixed;
-  top: 14px;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 120;
+  z-index: 125;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  width: max-content;
   max-width: min(420px, calc(100vw - 24px));
-  background: #1a1929;
+  background: rgba(24, 23, 38, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   color: #fff;
-  border: 1px solid #ffffff22;
+  border: 1px solid #ffffff1f;
   border-radius: 999px;
-  padding: 7px 10px 7px 12px;
-  box-shadow: 0 12px 32px #0005;
-  animation: island-in 0.2s ease-out;
+  padding: 7px 9px 7px 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  animation: island-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 body.has-call-bar .dynamic-island {
-  top: 56px;
+  top: calc(env(safe-area-inset-top, 0px) + 56px);
+}
+.dynamic-island-update {
+  gap: 10px;
+  padding: 7px 9px 7px 10px;
+}
+.dynamic-island-action {
+  border: 0;
+  background: #fff;
+  color: #161523;
+  border-radius: 999px;
+  padding: 6px 13px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.dynamic-island-action:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.dynamic-island-action:disabled {
+  opacity: 0.72;
+}
+@keyframes kit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.kit-spin {
+  animation: kit-spin 0.9s linear infinite;
 }
 @keyframes island-in {
   from {

@@ -670,10 +670,31 @@ export function UserSettings() {
   const sessions = useData("/users/sessions");
   const blocks = useData("/users/blocks");
   const [tab, setTab] = useState("appearance");
+  const [pwa, setPwa] = useState(isPwaStandalone);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [ringVolume, setRingVolume] = useState(user.notifications.ringtoneVolume ?? 65);
   const preview = useRef(null);
   useEffect(() => { setRingVolume(user.notifications.ringtoneVolume ?? 65); }, [user.notifications.ringtoneVolume]);
   useEffect(() => () => preview.current?.(), [tab]);
+  useEffect(() => {
+    const mode = window.matchMedia?.("(display-mode: standalone)");
+    const syncPwa = () => setPwa(isPwaStandalone());
+    const syncWaiting = () => {
+      if (!isPwaStandalone() || !("serviceWorker" in navigator)) return;
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => setUpdateReady(Boolean(reg?.waiting)))
+        .catch(() => {});
+    };
+    syncWaiting();
+    mode?.addEventListener?.("change", syncPwa);
+    window.addEventListener("kit-sw-waiting", syncWaiting);
+    return () => {
+      mode?.removeEventListener?.("change", syncPwa);
+      window.removeEventListener("kit-sw-waiting", syncWaiting);
+    };
+  }, []);
   const [modal, setModal] = useState("");
   const [emailStep, setEmailStep] = useState(false);
   const navigate = useNavigate();
@@ -974,39 +995,76 @@ export function UserSettings() {
                 <div>
                   <strong>App mode</strong>
                   <p>
-                    {isPwaStandalone()
-                      ? "Installed PWA application"
-                      : "Web browser"}
+                    {pwa ? "Installed PWA application" : "Web browser"}
                   </p>
                 </div>
               </div>
-              {isPwaStandalone() && "serviceWorker" in navigator && (
+              {pwa && "serviceWorker" in navigator && (
                 <div className="setting-row">
                   <div>
                     <strong>App updates</strong>
-                    <p>Check for the latest PWA version.</p>
+                    <p>
+                      {updateReady
+                        ? "A new PWA version is ready to install."
+                        : "Check for the latest PWA version."}
+                    </p>
                   </div>
                   <button
                     type="button"
-                    className="btn btn-outline"
+                    className={updateReady ? "btn btn-primary" : "btn btn-outline"}
+                    disabled={checkingUpdate}
                     onClick={async () => {
+                      if (checkingUpdate) return;
+                      setCheckingUpdate(true);
                       try {
                         const reg =
                           await navigator.serviceWorker.getRegistration();
+                        if (reg?.waiting) {
+                          window.dispatchEvent(new Event("kit-sw-apply"));
+                          return;
+                        }
                         await reg?.update();
-                        store.dispatch(
-                          toast(
-                            reg?.waiting
-                              ? "Update ready — tap Update now at the top."
-                              : "You’re on the latest version.",
-                          ),
-                        );
+                        const hasNew = await new Promise((resolve) => {
+                          if (reg?.waiting) return resolve(true);
+                          const worker = reg?.installing;
+                          if (!worker) return resolve(false);
+                          const timer = setTimeout(() => {
+                            worker.removeEventListener("statechange", onState);
+                            resolve(Boolean(reg.waiting));
+                          }, 10000);
+                          const onState = () => {
+                            if (
+                              worker.state === "installed" ||
+                              worker.state === "redundant"
+                            ) {
+                              clearTimeout(timer);
+                              worker.removeEventListener("statechange", onState);
+                              resolve(Boolean(reg.waiting));
+                            }
+                          };
+                          worker.addEventListener("statechange", onState);
+                        });
+                        if (hasNew) {
+                          setUpdateReady(true);
+                          window.dispatchEvent(new Event("kit-sw-prompt"));
+                          store.dispatch(
+                            toast("Update ready — tap Update in the top bar."),
+                          );
+                        } else {
+                          store.dispatch(toast("You’re on the latest version."));
+                        }
                       } catch (err) {
                         showError(err);
+                      } finally {
+                        setCheckingUpdate(false);
                       }
                     }}
                   >
-                    Check for updates
+                    {checkingUpdate
+                      ? "Checking…"
+                      : updateReady
+                        ? "Update now"
+                        : "Check for updates"}
                   </button>
                 </div>
               )}

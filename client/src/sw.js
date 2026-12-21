@@ -11,13 +11,15 @@ if (assets.length) {
 } else {
   // Development modules must stay fresh while Vite is running.
   self.addEventListener("install", () => self.skipWaiting());
-  self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
   self.addEventListener("fetch", event => {
     const url = new URL(event.request.url);
     if (event.request.mode !== "navigate" || url.origin !== self.location.origin || url.pathname.startsWith("/api")) return;
     event.respondWith(fetch(event.request).catch(() => new Response("<!doctype html><meta name='viewport' content='width=device-width'><title>Keep in Touch</title><h1>You're offline</h1><p>Reconnect to use Keep in Touch.</p>", { headers: { "Content-Type": "text/html; charset=utf-8" }, status: 503 })));
   });
 }
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
