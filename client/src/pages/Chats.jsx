@@ -59,6 +59,14 @@ import {
 
 const nameOf = (conversation) =>
   conversation?.peer?.name || conversation?.name || "Conversation";
+function mediaPreviewLabel(media) {
+  if (!media) return "";
+  if (media.category === "voice" || media.mime?.startsWith("audio/"))
+    return "Voice message";
+  if (media.mime?.startsWith("image/")) return "Photo";
+  if (media.mime?.startsWith("video/")) return "Video";
+  return media.filename || "Attachment";
+}
 function newClientId() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
     return crypto.randomUUID();
@@ -215,6 +223,44 @@ async function saveMediaFile(media) {
     link.remove();
   }
   markMediaDownloaded(media._id);
+}
+function SharedMediaThumb({ media, onOpen }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let alive = true;
+    request("get", `/media/${media._id}`)
+      .then((data) => {
+        if (alive) setUrl(data.url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [media._id]);
+  const isVideo = media.mime?.startsWith("video/");
+  return (
+    <button
+      type="button"
+      className="shared-thumb"
+      onClick={() => url && onOpen?.({ media, url })}
+      aria-label={`Open ${media.filename || (isVideo ? "video" : "photo")}`}
+    >
+      {url ? (
+        isVideo ? (
+          <>
+            <video src={url} muted playsInline preload="metadata" />
+            <span className="shared-thumb-play" aria-hidden="true">
+              <Play size={16} />
+            </span>
+          </>
+        ) : (
+          <img src={url} alt={media.filename} />
+        )
+      ) : (
+        <span className="shared-thumb-loading">…</span>
+      )}
+    </button>
+  );
 }
 function Attachment({ media, onOpen }) {
   const [url, setUrl] = useState("");
@@ -529,6 +575,7 @@ function MessageRow({
 
   return (
     <div
+      data-message-id={message._id}
       className={`message-row ${own ? "own" : ""} ${selected ? "message-selected" : ""} ${swipeX < 0 ? "is-swiping" : ""}`}
       onPointerDown={startGesture}
       onPointerMove={moveGesture}
@@ -573,10 +620,25 @@ function MessageRow({
             <>
               {message.forwarded && <small className="muted">Forwarded</small>}
               {message.replyTo && (
-                <div className="reply-quote">
+                <div
+                  className="reply-quote"
+                  onClick={() => {
+                    const target = document.querySelector(
+                      `[data-message-id="${message.replyTo}"]`,
+                    );
+                    target?.scrollIntoView({
+                      behavior: "smooth",
+                      block: "center",
+                    });
+                  }}
+                  role="button"
+                  tabIndex={0}
+                >
                   {reply?.sender?.name || "Reply"}
                   <br />
-                  {reply?.text || "Attachment or earlier message"}
+                  {reply?.text ||
+                    mediaPreviewLabel(reply?.media) ||
+                    "Earlier message"}
                 </div>
               )}
               {message.media && (
@@ -675,6 +737,9 @@ export function Chats({ groupsOnly = false }) {
     setMediaViewer(null);
     setVoiceActive(false);
     setSelected([]);
+    setDetails(false);
+    setSharedTab("media");
+    setChatSearchOpen(false);
   }, [id]);
 
   useEffect(() => {
@@ -688,6 +753,9 @@ export function Chats({ groupsOnly = false }) {
   }, [mediaViewer]);
   const [actionPending, setActionPending] = useState(false);
   const [details, setDetails] = useState(false);
+  const [sharedTab, setSharedTab] = useState("media");
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const detailsSearchRef = useRef(null);
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
@@ -1052,6 +1120,12 @@ export function Chats({ groupsOnly = false }) {
     return () =>
       Object.entries(bindings).forEach(([event, fn]) => socket.off(event, fn));
   }, [id, user._id]);
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("kit-conversations-updated", { detail: listings.data }),
+    );
+  }, [listings.data]);
+
   function type(value) {
     setText(value);
     if (id && (!value || Date.now() - outgoingTyping.current > 1500)) {
@@ -1285,9 +1359,19 @@ export function Chats({ groupsOnly = false }) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search conversations"
+            placeholder="Search or start new chat"
             aria-label="Search conversations"
           />
+          {query && (
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setQuery("")}
+              aria-label="Clear conversation search"
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
         <div className="chat-filters">
           {[
@@ -1327,7 +1411,10 @@ export function Chats({ groupsOnly = false }) {
                 className={`conversation-item ${id === row._id ? "active" : ""}`}
                 key={row._id}
               >
-                <Avatar person={row.peer || row} />
+                <div className="avatar-presence-wrap">
+                  <Avatar person={row.peer || row} />
+                  {row.peer?.online && <span className="presence-dot" />}
+                </div>
                 <div>
                   <strong>{nameOf(row)}</strong>
                   <span className="conversation-preview">
@@ -1341,7 +1428,7 @@ export function Chats({ groupsOnly = false }) {
                       : row.last?.deletedAt
                         ? "Message deleted"
                         : row.last?.text ||
-                          row.last?.media?.filename ||
+                          mediaPreviewLabel(row.last?.media) ||
                           "Start a conversation"}
                   </span>
                 </div>
@@ -1390,20 +1477,35 @@ export function Chats({ groupsOnly = false }) {
               >
                 <ArrowLeft />
               </button>
-              <Avatar person={conversation.peer || conversation} />
-              <div className="chat-header-person">
-                <strong>{nameOf(conversation)}</strong>
-                <small>
-                  {typing ||
-                    (conversation.peer?.online
-                      ? "Online"
-                      : conversation.peer?.lastSeen
-                        ? `Last seen ${dateText(conversation.peer.lastSeen)}`
-                        : conversation.peer?.availability) ||
-                    conversation.description ||
-                    "Group conversation"}
-                </small>
-              </div>
+              <button
+                type="button"
+                className="chat-header-trigger"
+                onClick={() => setDetails(!details)}
+                aria-label="Open contact information"
+                title="Contact info"
+              >
+                <div className="avatar-presence-wrap">
+                  <Avatar person={conversation.peer || conversation} />
+                  {conversation.peer?.online && (
+                    <span className="presence-dot" />
+                  )}
+                </div>
+                <div className="chat-header-person">
+                  <strong>{nameOf(conversation)}</strong>
+                  <small>
+                    {typing ||
+                      (conversation.peer?.online
+                        ? "Online"
+                        : conversation.peer?.lastSeen
+                          ? `Last seen ${dateText(conversation.peer.lastSeen)}`
+                          : conversation.peer?.availability) ||
+                      conversation.description ||
+                      (conversation.type === "group"
+                        ? `${groupMembers.data.length || ""} members · Tap for info`.trim()
+                        : "Tap here for contact info")}
+                  </small>
+                </div>
+              </button>
               {(conversation.type === "direct" || conversation.type === "group") && (
                 <>
                   <button
@@ -1455,6 +1557,15 @@ export function Chats({ groupsOnly = false }) {
                 </>
               )}
               <button
+                type="button"
+                className="icon-button"
+                aria-label="Search messages in chat"
+                onClick={() => setChatSearchOpen((prev) => !prev)}
+                title="Search messages"
+              >
+                <Search size={20} />
+              </button>
+              <button
                 className="icon-button"
                 aria-label="Conversation information"
                 onClick={() => setDetails(!details)}
@@ -1462,6 +1573,48 @@ export function Chats({ groupsOnly = false }) {
                 <Info size={21} />
               </button>
             </div>
+            {(chatSearchOpen || appliedSearch.current) && (
+              <div className="chat-inline-search">
+                <Search size={16} />
+                <input
+                  value={messageQuery}
+                  onChange={(event) => setMessageQuery(event.target.value)}
+                  placeholder="Search messages in this chat…"
+                  aria-label="Search messages in chat"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      appliedSearch.current = messageQuery.trim();
+                      load(undefined, appliedSearch.current, false, true);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => {
+                    appliedSearch.current = messageQuery.trim();
+                    load(undefined, appliedSearch.current, false, true);
+                  }}
+                >
+                  Search
+                </button>
+                {(messageQuery || appliedSearch.current) && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Clear message search"
+                    onClick={() => {
+                      setMessageQuery("");
+                      appliedSearch.current = "";
+                      setChatSearchOpen(false);
+                      load(undefined, "", false, true);
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                )}
+              </div>
+            )}
             <div className="chat-thread">
               <div
                 className="chat-messages"
@@ -1822,7 +1975,8 @@ export function Chats({ groupsOnly = false }) {
                 <div className="composer-preview">
                   <Reply size={17} />
                   <span>
-                    Reply to {reply.sender?.name}: {reply.text || "Attachment"}
+                    Reply to {reply.sender?.name}:{" "}
+                    {reply.text || mediaPreviewLabel(reply.media) || "Attachment"}
                   </span>
                   <button
                     type="button"
@@ -1959,202 +2113,355 @@ export function Chats({ groupsOnly = false }) {
           </>
         )}
       </section>
-      {details && conversation && (
-        <aside className="details-panel">
-          <header>
-            <h2>Conversation</h2>
-            <button
-              className="icon-button"
-              onClick={() => setDetails(false)}
-              aria-label="Close details"
-            >
-              <X />
-            </button>
-          </header>
-          <div className="details-profile">
-            <Avatar person={conversation.peer || conversation} size={72} />
-            <h3>{nameOf(conversation)}</h3>
-            <p>{conversation.peer?.about || conversation.description}</p>
-          </div>
-          <div className="search-box">
-            <Search size={17} />
-            <input
-              placeholder="Search messages"
-              aria-label="Search messages"
-              value={messageQuery}
-              onChange={(event) => setMessageQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  appliedSearch.current = messageQuery.trim();
-                  load(undefined, appliedSearch.current, false, true);
-                }
-              }}
-            />
-          </div>
-          <div className="detail-actions">
-            {[
-              ["pinned", "Pin conversation"],
-              ["archived", "Archive conversation"],
-              ["muted", "Mute notifications"],
-              ["unread", "Mark as unread"],
-            ].map(([key, label]) => (
-              <label className="setting-row" key={key}>
-                {label}
-                <input
-                  type="checkbox"
-                  checked={Boolean(conversation.settings[key])}
-                  onChange={() => toggleSetting(key)}
-                />
-              </label>
-            ))}
-            <button
-              onClick={() => {
-                if (confirm("Clear your conversation history?"))
-                  action(
-                    "patch",
-                    `/chat/${id}/settings`,
-                    { clear: true },
-                    () => {
-                      appliedSearch.current = "";
-                      setMessageQuery("");
-                      load(undefined, "", false, true);
-                      listings.reload();
-                    },
-                  ).catch(() => {});
-              }}
-            >
-              Clear history
-            </button>
-            <button onClick={() => setModal({ type: "report" })}>
-              Report conversation
-            </button>
-            {conversation.peer && (
+      {details && conversation && (() => {
+        const mediaItems = shared.data.attachments.filter(
+          (item) =>
+            item.mime?.startsWith("image/") || item.mime?.startsWith("video/"),
+        );
+        const docItems = shared.data.attachments.filter(
+          (item) =>
+            !item.mime?.startsWith("image/") && !item.mime?.startsWith("video/"),
+        );
+        return (
+          <aside
+            className="details-panel"
+            aria-label={
+              conversation.type === "group" ? "Group info" : "Contact info"
+            }
+          >
+            <header>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setDetails(false)}
+                aria-label="Back to chat"
+              >
+                <ArrowLeft size={20} />
+              </button>
+              <h2>
+                {conversation.type === "group" ? "Group info" : "Contact info"}
+              </h2>
+              <button
+                type="button"
+                className="icon-button details-close-desktop"
+                onClick={() => setDetails(false)}
+                aria-label="Close details"
+              >
+                <X size={19} />
+              </button>
+            </header>
+            <div className="details-profile">
+              <Avatar person={conversation.peer || conversation} size={88} />
+              <h3>{nameOf(conversation)}</h3>
+              {conversation.peer?.username && (
+                <small className="muted">@{conversation.peer.username}</small>
+              )}
+              <p>
+                {conversation.peer?.about ||
+                  conversation.description ||
+                  (conversation.type === "group"
+                    ? `${groupMembers.data.length} participants`
+                    : "")}
+              </p>
+              <div className="details-quick-actions">
+                <button
+                  type="button"
+                  disabled={directDisconnected}
+                  onClick={() =>
+                    calls.start(
+                      id,
+                      "voice",
+                      conversation.peer || {
+                        _id: conversation._id,
+                        name: conversation.name,
+                        avatar: conversation.avatar,
+                      },
+                    )
+                  }
+                >
+                  <Phone size={18} />
+                  <span>Audio</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={directDisconnected}
+                  onClick={() =>
+                    calls.start(
+                      id,
+                      "video",
+                      conversation.peer || {
+                        _id: conversation._id,
+                        name: conversation.name,
+                        avatar: conversation.avatar,
+                      },
+                    )
+                  }
+                >
+                  <Video size={18} />
+                  <span>Video</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => detailsSearchRef.current?.focus()}
+                >
+                  <Search size={18} />
+                  <span>Search</span>
+                </button>
+              </div>
+            </div>
+            <div className="search-box">
+              <Search size={17} />
+              <input
+                ref={detailsSearchRef}
+                placeholder="Search messages"
+                aria-label="Search messages"
+                value={messageQuery}
+                onChange={(event) => setMessageQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    appliedSearch.current = messageQuery.trim();
+                    load(undefined, appliedSearch.current, false, true);
+                    if (window.innerWidth <= 900) setDetails(false);
+                  }
+                }}
+              />
+              {(messageQuery || appliedSearch.current) && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setMessageQuery("");
+                    appliedSearch.current = "";
+                    load(undefined, "", false, true);
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+            <div className="shared-section">
+              <div className="shared-tabs" role="tablist">
+                {[
+                  ["media", `Media (${mediaItems.length})`],
+                  ["docs", `Docs (${docItems.length})`],
+                  ["links", `Links (${shared.data.links.length})`],
+                ].map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={sharedTab === key}
+                    className={sharedTab === key ? "active" : ""}
+                    onClick={() => setSharedTab(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {sharedTab === "media" &&
+                (mediaItems.length ? (
+                  <div className="shared-media-grid">
+                    {mediaItems.map((media, index) => (
+                      <SharedMediaThumb
+                        key={`${media._id}-${index}`}
+                        media={media}
+                        onOpen={setMediaViewer}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="shared-empty">No photos or videos yet</p>
+                ))}
+              {sharedTab === "docs" &&
+                (docItems.length ? (
+                  <div className="shared-docs-list">
+                    {docItems.map((media, index) => (
+                      <Attachment
+                        key={`${media._id}-${index}`}
+                        media={media}
+                        onOpen={setMediaViewer}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="shared-empty">No voice notes or documents yet</p>
+                ))}
+              {sharedTab === "links" &&
+                (shared.data.links.length ? (
+                  <div className="shared-links-list">
+                    {shared.data.links.map((link) => (
+                      <a
+                        className="shared-link"
+                        key={link}
+                        href={link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {link}
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="shared-empty">No links shared yet</p>
+                ))}
+            </div>
+            <div className="detail-actions">
+              {[
+                ["pinned", "Pin conversation"],
+                ["archived", "Archive conversation"],
+                ["muted", "Mute notifications"],
+                ["unread", "Mark as unread"],
+              ].map(([key, label]) => (
+                <label className="setting-row" key={key}>
+                  {label}
+                  <input
+                    type="checkbox"
+                    checked={Boolean(conversation.settings[key])}
+                    onChange={() => toggleSetting(key)}
+                  />
+                </label>
+              ))}
               <button
                 onClick={() => {
-                  if (confirm("Block this user?"))
+                  if (confirm("Clear your conversation history?"))
                     action(
-                      "post",
-                      "/users/blocks",
-                      { user: conversation.peer._id },
+                      "patch",
+                      `/chat/${id}/settings`,
+                      { clear: true },
+                      () => {
+                        appliedSearch.current = "";
+                        setMessageQuery("");
+                        load(undefined, "", false, true);
+                        listings.reload();
+                      },
+                    ).catch(() => {});
+                }}
+              >
+                Clear chat
+              </button>
+              <button
+                className="danger-action"
+                onClick={() => setModal({ type: "report" })}
+              >
+                <Flag size={16} /> Report {conversation.peer ? "contact" : "group"}
+              </button>
+              {conversation.peer && (
+                <button
+                  className="danger-action"
+                  onClick={() => {
+                    if (confirm(`Block ${conversation.peer.name}?`))
+                      action(
+                        "post",
+                        "/users/blocks",
+                        { user: conversation.peer._id },
+                        () => Promise.all([connections.reload(), listings.reload()]),
+                      )
+                        .then(() => {
+                          store.dispatch(toast(`${conversation.peer.name} blocked`));
+                          navigate("/app/chats");
+                        })
+                        .catch(() => {});
+                  }}
+                >
+                  Block {conversation.peer.name}
+                </button>
+              )}
+            </div>
+            {conversation.type === "group" && (
+              <>
+                <h3>Members ({groupMembers.data.length})</h3>
+                {groupMembers.data.map((row) => (
+                  <div className="mini-person" key={row.user._id}>
+                    <Avatar person={row.user} size={32} />
+                    <span>
+                      {row.user.name}
+                      <small>{row.role}</small>
+                    </span>
+                    {conversation.settings.role === "admin" &&
+                      row.user._id !== user._id && (
+                        <button
+                          className="icon-button"
+                          onClick={() =>
+                            action(
+                              "patch",
+                              `/chat/${id}/members/${row.user._id}`,
+                              { role: row.role === "admin" ? "member" : "admin" },
+                              groupMembers.reload,
+                            ).catch(() => {})
+                          }
+                          title="Change role"
+                        >
+                          <Users size={16} />
+                        </button>
+                      )}
+                    {conversation.settings.role === "admin" &&
+                      row.user._id !== user._id && (
+                        <button
+                          className="icon-button"
+                          onClick={() =>
+                            action(
+                              "delete",
+                              `/chat/${id}/members/${row.user._id}`,
+                              null,
+                              groupMembers.reload,
+                            ).catch(() => {})
+                          }
+                          aria-label="Remove member"
+                        >
+                          <X size={15} />
+                        </button>
+                      )}
+                  </div>
+                ))}
+                <button
+                  className="btn btn-outline"
+                  onClick={() => setModal({ type: "addMember" })}
+                >
+                  Add members
+                </button>
+                <button
+                  className="btn btn-outline"
+                  onClick={async () => {
+                    try {
+                      const data = await request("post", "/users/invitations", {
+                        conversation: id,
+                      });
+                      await navigator.clipboard.writeText(data.url);
+                      store.dispatch(toast("Invitation link copied"));
+                    } catch (err) {
+                      showError(err);
+                    }
+                  }}
+                >
+                  Copy group invitation
+                </button>
+                <button
+                  className="btn btn-outline"
+                  onClick={() => setModal({ type: "groupEdit" })}
+                >
+                  Group information
+                </button>
+                <button
+                  className="btn btn-outline danger-action"
+                  onClick={() =>
+                    action(
+                      "delete",
+                      `/chat/${id}/members/${user._id}`,
+                      null,
                       listings.reload,
                     )
                       .then(() => navigate("/app/chats"))
-                      .catch(() => {});
-                }}
-              >
-                Block user
-              </button>
-            )}
-          </div>
-          <h3>Shared media</h3>
-          {shared.data.attachments.map((media, index) => (
-            <Attachment key={`${media._id}-${index}`} media={media} />
-          ))}
-          <h3>Shared links</h3>
-          {shared.data.links.map((link) => (
-            <a
-              className="shared-link"
-              key={link}
-              href={link}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {link}
-            </a>
-          ))}
-          {conversation.type === "group" && (
-            <>
-              <h3>Members</h3>
-              {groupMembers.data.map((row) => (
-                <div className="mini-person" key={row.user._id}>
-                  <Avatar person={row.user} size={32} />
-                  <span>
-                    {row.user.name}
-                    <small>{row.role}</small>
-                  </span>
-                  {conversation.settings.role === "admin" &&
-                    row.user._id !== user._id && (
-                      <button
-                        className="icon-button"
-                        onClick={() =>
-                          action(
-                            "patch",
-                            `/chat/${id}/members/${row.user._id}`,
-                            { role: row.role === "admin" ? "member" : "admin" },
-                            groupMembers.reload,
-                          ).catch(() => {})
-                        }
-                        title="Change role"
-                      >
-                        <Users size={16} />
-                      </button>
-                    )}
-                  {conversation.settings.role === "admin" &&
-                    row.user._id !== user._id && (
-                      <button
-                        className="icon-button"
-                        onClick={() =>
-                          action(
-                            "delete",
-                            `/chat/${id}/members/${row.user._id}`,
-                            null,
-                            groupMembers.reload,
-                          ).catch(() => {})
-                        }
-                        aria-label="Remove member"
-                      >
-                        <X size={15} />
-                      </button>
-                    )}
-                </div>
-              ))}
-              <button
-                className="btn btn-outline"
-                onClick={() => setModal({ type: "addMember" })}
-              >
-                Add members
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={async () => {
-                  try {
-                    const data = await request("post", "/users/invitations", {
-                      conversation: id,
-                    });
-                    await navigator.clipboard.writeText(data.url);
-                    store.dispatch(toast("Invitation link copied"));
-                  } catch (err) {
-                    showError(err);
+                      .catch(() => {})
                   }
-                }}
-              >
-                Copy group invitation
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={() => setModal({ type: "groupEdit" })}
-              >
-                Group information
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={() =>
-                  action(
-                    "delete",
-                    `/chat/${id}/members/${user._id}`,
-                    null,
-                    listings.reload,
-                  )
-                    .then(() => navigate("/app/chats"))
-                    .catch(() => {})
-                }
-              >
-                Leave group
-              </button>
-            </>
-          )}
-        </aside>
-      )}
+                >
+                  Leave group
+                </button>
+              </>
+            )}
+          </aside>
+        );
+      })()}
       {modal && (
         <Modal
           title={

@@ -62,12 +62,44 @@ const items = [
 export function WorkspaceLayout() {
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
+  const conversations = useData("/chat/conversations");
   const [askPush, setAskPush] = useState(
     () =>
       notificationSupported() &&
       Notification.permission === "default" &&
       !localStorage.getItem("kit-push-dismissed"),
   );
+  useEffect(() => {
+    const onUpdated = (event) => {
+      if (Array.isArray(event.detail)) conversations.setData(event.detail);
+    };
+    const reload = () => conversations.reload();
+    window.addEventListener("kit-conversations-updated", onUpdated);
+    socket.on("message", reload);
+    socket.on("conversation", reload);
+    socket.on("notification", reload);
+    socket.on("connect", reload);
+    return () => {
+      window.removeEventListener("kit-conversations-updated", onUpdated);
+      socket.off("message", reload);
+      socket.off("conversation", reload);
+      socket.off("notification", reload);
+      socket.off("connect", reload);
+    };
+  }, []);
+  const unreadChats = conversations.data.filter(
+    (row) => !row.settings?.archived && (row.unreadCount > 0 || row.settings?.unread),
+  ).length;
+  const unreadGroups = conversations.data.filter(
+    (row) =>
+      row.type === "group" &&
+      !row.settings?.archived &&
+      (row.unreadCount > 0 || row.settings?.unread),
+  ).length;
+  useEffect(() => {
+    if (unreadChats > 0) navigator.setAppBadge?.(unreadChats).catch?.(() => {});
+    else navigator.clearAppBadge?.().catch?.(() => {});
+  }, [unreadChats]);
   async function turnOnPush() {
     try {
       const result = await syncPushSubscription(true);
@@ -89,12 +121,21 @@ export function WorkspaceLayout() {
       <aside className="app-rail">
         <Brand small link={false} />
         <nav aria-label="Workspace navigation">
-          {items.map(([url, label, Icon]) => (
-            <NavLink key={url} to={`/app/${url}`} title={label}>
-              <Icon size={22} />
-              <span>{label}</span>
-            </NavLink>
-          ))}
+          {items.map(([url, label, Icon]) => {
+            const count =
+              url === "chats" ? unreadChats : url === "groups" ? unreadGroups : 0;
+            return (
+              <NavLink key={url} to={`/app/${url}`} title={label}>
+                <Icon size={22} />
+                <span>{label}</span>
+                {count > 0 && (
+                  <span className="rail-badge" aria-label={`${count} unread`}>
+                    {count > 99 ? "99+" : count}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
         </nav>
         <div className="rail-bottom">
           <InstallButton compact className="rail-install" />
