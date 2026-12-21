@@ -6,10 +6,14 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  CheckSquare,
   ChevronDown,
+  Copy,
   Download,
   Ellipsis,
   FileText,
+  Flag,
+  Forward,
   Info,
   MessageCircle,
   Mic,
@@ -42,7 +46,16 @@ import { VoiceRecorder } from "../components/VoiceRecorder";
 import { VoicePlayer } from "../components/VoicePlayer";
 import { useCalls } from "../components/Calls";
 import { useData, action } from "../hooks/useData";
-import { emit, refresh, request, showError, socket, store, toast } from "../store";
+import {
+  emit,
+  isPwaStandalone,
+  refresh,
+  request,
+  showError,
+  socket,
+  store,
+  toast,
+} from "../store";
 
 const nameOf = (conversation) =>
   conversation?.peer?.name || conversation?.name || "Conversation";
@@ -402,14 +415,157 @@ function MessageReceipt({ message }) {
     </span>
   );
 }
-function MessageRow({ message, own, reply, onAction, onOpenMedia, selected, onSelect }) {
+function MessageRow({
+  message,
+  own,
+  userId,
+  reply,
+  onAction,
+  onHoldSelect,
+  onReply,
+  onReact,
+  onOpenMedia,
+  selectionActive,
+  selected,
+  onSelect,
+}) {
   const sender = message.sender?.name || "You";
+  const [swipeX, setSwipeX] = useState(0);
+  const gestureRef = useRef(null);
+  const suppressClickRef = useRef(false);
+
+  useEffect(
+    () => () => clearTimeout(gestureRef.current?.timer),
+    [],
+  );
+
+  function startGesture(event) {
+    if (message.state || selectionActive) return;
+    if (
+      event.target.closest(
+        "button, a, input, select, textarea, .voice-player, .reactions",
+      )
+    )
+      return;
+    const isTouch = event.pointerType === "touch" || event.pointerType === "pen";
+    if (!isTouch) return;
+    clearTimeout(gestureRef.current?.timer);
+    const timer = setTimeout(() => {
+      if (!gestureRef.current) return;
+      gestureRef.current.longPressed = true;
+      suppressClickRef.current = true;
+      navigator.vibrate?.(18);
+      setSwipeX(0);
+      if (onHoldSelect) onHoldSelect(message);
+      else onAction(message);
+    }, 420);
+    gestureRef.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      dir: null,
+      triggeredReply: false,
+      longPressed: false,
+      timer,
+    };
+  }
+
+  function moveGesture(event) {
+    const g = gestureRef.current;
+    if (!g || g.id !== event.pointerId || g.longPressed) return;
+    const dx = event.clientX - g.x;
+    const dy = event.clientY - g.y;
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+      clearTimeout(g.timer);
+    }
+    if (message.deletedAt) return;
+    if (!g.dir && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      g.dir = Math.abs(dy) > Math.abs(dx) * 1.1 ? "y" : "x";
+    }
+    if (g.dir === "x" && dx < 0) {
+      const offset = Math.max(-72, dx * 0.85);
+      setSwipeX(offset);
+      if (offset <= -46 && !g.triggeredReply) {
+        g.triggeredReply = true;
+        navigator.vibrate?.(14);
+      } else if (offset > -40 && g.triggeredReply) {
+        g.triggeredReply = false;
+      }
+    }
+  }
+
+  function endGesture(event) {
+    const g = gestureRef.current;
+    if (!g || g.id !== event.pointerId) return;
+    clearTimeout(g.timer);
+    gestureRef.current = null;
+    if (g.longPressed) {
+      setSwipeX(0);
+      return;
+    }
+    if (g.triggeredReply && !message.deletedAt) {
+      suppressClickRef.current = true;
+      onReply?.(message);
+    }
+    setSwipeX(0);
+  }
+
+  const groupedReactions = [];
+  if (message.reactions?.length) {
+    const byEmoji = new Map();
+    for (const row of message.reactions) {
+      if (!row.emoji) continue;
+      const entry = byEmoji.get(row.emoji) || {
+        emoji: row.emoji,
+        count: 0,
+        mine: false,
+      };
+      entry.count += 1;
+      if (String(row.user) === String(userId)) entry.mine = true;
+      byEmoji.set(row.emoji, entry);
+    }
+    groupedReactions.push(...byEmoji.values());
+  }
+
   return (
     <div
-      className={`message-row ${own ? "own" : ""} ${selected ? "message-selected" : ""}`}
+      className={`message-row ${own ? "own" : ""} ${selected ? "message-selected" : ""} ${swipeX < 0 ? "is-swiping" : ""}`}
+      onPointerDown={startGesture}
+      onPointerMove={moveGesture}
+      onPointerUp={endGesture}
+      onPointerCancel={endGesture}
+      onClickCapture={(event) => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          event.stopPropagation();
+          event.preventDefault();
+          return;
+        }
+        if (selectionActive && !message.state) {
+          event.stopPropagation();
+          event.preventDefault();
+          onSelect(message._id);
+        }
+      }}
+      onContextMenu={(event) => {
+        if (
+          message.state ||
+          event.target.closest("input, textarea")
+        )
+          return;
+        event.preventDefault();
+        onAction(message);
+      }}
     >
       <span className="message-author">{!own && sender}</span>
-      <div className="bubble-wrap">
+      <div
+        className="bubble-wrap"
+        style={
+          swipeX
+            ? { transform: `translateX(${swipeX}px)`, transition: "none" }
+            : undefined
+        }
+      >
         <div className="message-bubble">
           {message.deletedAt ? (
             <i>Message deleted</i>
@@ -434,15 +590,27 @@ function MessageRow({ message, own, reply, onAction, onOpenMedia, selected, onSe
             {timeOf(message.createdAt)}{" "}
             {own && !message.deletedAt && <MessageReceipt message={message} />}
           </div>
-          {message.reactions?.length > 0 && (
+          {groupedReactions.length > 0 && (
             <div className="reactions">
-              {message.reactions.map((row, i) => (
-                <span key={i}>{row.emoji}</span>
+              {groupedReactions.map((item) => (
+                <button
+                  key={item.emoji}
+                  type="button"
+                  className={`reaction-pill ${item.mine ? "mine" : ""}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onReact?.(message, item.mine ? "" : item.emoji);
+                  }}
+                  aria-label={`React ${item.emoji}`}
+                >
+                  {item.emoji}
+                  {item.count > 1 && <small>{item.count}</small>}
+                </button>
               ))}
             </div>
           )}
         </div>
-        {!message.state && (
+        {!message.state && !selectionActive && (
           <button
             className="message-menu icon-button"
             onClick={() => onAction(message)}
@@ -451,15 +619,26 @@ function MessageRow({ message, own, reply, onAction, onOpenMedia, selected, onSe
             <Ellipsis size={18} />
           </button>
         )}
-        {selected && (
-          <input
-            aria-label="Selected message"
-            type="checkbox"
-            checked
-            onChange={() => onSelect(message._id)}
-          />
+        {selectionActive && !message.state && (
+          <button
+            type="button"
+            className={`message-select-box ${selected ? "checked" : ""}`}
+            aria-pressed={selected}
+            aria-label={selected ? "Deselect message" : "Select message"}
+          >
+            {selected && <Check size={14} strokeWidth={3} />}
+          </button>
         )}
       </div>
+      {swipeX < -6 && (
+        <span
+          className={`swipe-reply-badge ${swipeX <= -46 ? "ready" : ""}`}
+          style={{ opacity: Math.min(1, Math.abs(swipeX) / 46) }}
+          aria-hidden="true"
+        >
+          <Reply size={16} />
+        </span>
+      )}
       {message.state === "failed" && (
         <button className="text-link" onClick={() => onAction(message)}>
           Retry
@@ -486,11 +665,16 @@ export function Chats({ groupsOnly = false }) {
   const [typing, setTyping] = useState("");
   const [reply, setReply] = useState(null);
   const [modal, setModal] = useState(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const composerRef = useRef(null);
+  const focusComposer = () => setTimeout(() => composerRef.current?.focus(), 40);
   const [mediaViewer, setMediaViewer] = useState(null);
   const [viewerDownloaded, setViewerDownloaded] = useState(false);
 
   useEffect(() => {
     setMediaViewer(null);
+    setVoiceActive(false);
+    setSelected([]);
   }, [id]);
 
   useEffect(() => {
@@ -992,6 +1176,7 @@ export function Chats({ groupsOnly = false }) {
       if (kind === "reply") {
         setReply(message);
         setModal(null);
+        focusComposer();
         return;
       }
       if (kind === "copy") {
@@ -1370,11 +1555,27 @@ export function Chats({ groupsOnly = false }) {
                         <MessageRow
                           message={row}
                           own={row.sender?._id === user._id}
+                          userId={user._id}
                           reply={messages.find((item) => item._id === row.replyTo)}
                           onAction={(message) =>
                             setModal({ type: "message", message })
                           }
+                          onHoldSelect={(message) =>
+                            setSelected((old) =>
+                              old.includes(message._id)
+                                ? old
+                                : [...old, message._id],
+                            )
+                          }
+                          onReply={(message) => {
+                            setReply(message);
+                            focusComposer();
+                          }}
+                          onReact={(message, emoji) =>
+                            messageAction(message, "react", { emoji })
+                          }
                           onOpenMedia={setMediaViewer}
+                          selectionActive={selected.length > 0}
                           selected={selected.includes(row._id)}
                           onSelect={select}
                         />
@@ -1403,33 +1604,173 @@ export function Chats({ groupsOnly = false }) {
                 </button>
               )}
             </div>
-            {selected.length > 0 && (
-              <div className="selection-bar">
-                <span>{selected.length} selected</span>
-                <button
-                  className="btn btn-outline"
-                  onClick={async () => {
-                    for (const messageId of selected)
-                      await request("patch", `/chat/messages/${messageId}`, {
-                        action: "hide",
-                      });
-                    updateMessages((old) =>
-                      old.filter((row) => !selected.includes(row._id)),
-                    );
-                    setSelected([]);
-                  }}
-                >
-                  Delete for me
-                </button>
-                <button
-                  className="icon-button"
-                  onClick={() => setSelected([])}
-                  aria-label="Clear selection"
-                >
-                  <X />
-                </button>
-              </div>
-            )}
+            {selected.length > 0 && (() => {
+              const selectedMessages = messages.filter((row) =>
+                selected.includes(row._id),
+              );
+              const single =
+                selectedMessages.length === 1 ? selectedMessages[0] : null;
+              const allOwnActive =
+                selectedMessages.length > 0 &&
+                selectedMessages.every(
+                  (row) => row.sender?._id === user._id && !row.deletedAt,
+                );
+              return (
+                <div className="selection-bar-wrap">
+                  {single && !single.deletedAt && (
+                    <div className="selection-reactions">
+                      {["❤️", "👍", "😂", "😮", "😢", "🙏"].map((value) => {
+                        const myReaction = single.reactions?.some(
+                          (row) =>
+                            String(row.user) === String(user._id) &&
+                            row.emoji === value,
+                        );
+                        return (
+                          <button
+                            key={value}
+                            type="button"
+                            className={myReaction ? "active" : ""}
+                            onClick={async () => {
+                              await messageAction(single, "react", {
+                                emoji: myReaction ? "" : value,
+                              });
+                              setSelected([]);
+                            }}
+                          >
+                            {value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="selection-bar">
+                    <strong>{selected.length} selected</strong>
+                    <div className="selection-actions">
+                      {single && !single.deletedAt && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() => {
+                              messageAction(single, "reply");
+                              setSelected([]);
+                            }}
+                            aria-label="Reply"
+                            title="Reply"
+                          >
+                            <Reply size={18} />
+                          </button>
+                          {single.text && !isPwaStandalone() && (
+                            <button
+                              type="button"
+                              className="icon-button"
+                              onClick={async () => {
+                                await messageAction(single, "copy");
+                                setSelected([]);
+                              }}
+                              aria-label="Copy"
+                              title="Copy"
+                            >
+                              <Copy size={17} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() => {
+                              setModal({ type: "forward", message: single });
+                              setSelected([]);
+                            }}
+                            aria-label="Forward"
+                            title="Forward"
+                          >
+                            <Forward size={18} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() => {
+                              setModal({ type: "report", message: single });
+                              setSelected([]);
+                            }}
+                            aria-label="Report"
+                            title="Report"
+                          >
+                            <Flag size={17} />
+                          </button>
+                        </>
+                      )}
+                      {allOwnActive && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={async () => {
+                            try {
+                              for (const messageId of selected) {
+                                await request(
+                                  "patch",
+                                  `/chat/messages/${messageId}`,
+                                  { action: "delete" },
+                                );
+                              }
+                              updateMessages((old) =>
+                                old.map((row) =>
+                                  selected.includes(row._id)
+                                    ? {
+                                        ...row,
+                                        deletedAt: new Date().toISOString(),
+                                        text: "",
+                                        media: null,
+                                      }
+                                    : row,
+                                ),
+                              );
+                              setSelected([]);
+                            } catch (err) {
+                              showError(err);
+                            }
+                          }}
+                        >
+                          <Trash2 size={15} /> Delete for all
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={async () => {
+                          try {
+                            for (const messageId of selected) {
+                              await request(
+                                "patch",
+                                `/chat/messages/${messageId}`,
+                                { action: "hide" },
+                              );
+                            }
+                            updateMessages((old) =>
+                              old.filter((row) => !selected.includes(row._id)),
+                            );
+                            setSelected([]);
+                          } catch (err) {
+                            showError(err);
+                          }
+                        }}
+                      >
+                        <Trash2 size={15} /> Delete for me
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => setSelected([])}
+                        aria-label="Clear selection"
+                        title="Cancel selection"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
             {directDisconnected ? (
               <div className="composer disconnected-banner">
                 <span>
@@ -1522,83 +1863,96 @@ export function Chats({ groupsOnly = false }) {
                 </div>
               )}
               <div className="composer-row">
-                <input
-                  ref={fileRef}
-                  type="file"
-                  hidden
-                  onChange={(event) => {
-                    setFile(event.target.files[0]);
-                    event.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => fileRef.current.click()}
-                  aria-label="Attach file"
-                >
-                  <Paperclip size={23} />
-                </button>
-                <div className="emoji-wrap">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    onClick={() => setEmoji(!emoji)}
-                    aria-label="Emoji selector"
-                  >
-                    <Smile size={22} />
-                  </button>
-                  {emoji && (
-                    <div className="emoji-popover">
-                      {[
-                        "😊",
-                        "❤️",
-                        "😂",
-                        "👍",
-                        "🎉",
-                        "🙌",
-                        "✨",
-                        "👋",
-                        "😢",
-                        "😍",
-                        "🙏",
-                        "🔥",
-                      ].map((value) => (
-                        <button
-                          type="button"
-                          key={value}
-                          onClick={() => {
-                            type(text + value);
-                            setEmoji(false);
-                          }}
-                        >
-                          {value}
-                        </button>
-                      ))}
+                {!voiceActive && (
+                  <>
+                    <input
+                      ref={fileRef}
+                      type="file"
+                      hidden
+                      onChange={(event) => {
+                        setFile(event.target.files[0]);
+                        event.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => fileRef.current.click()}
+                      aria-label="Attach file"
+                    >
+                      <Paperclip size={23} />
+                    </button>
+                    <div className="emoji-wrap">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        onClick={() => setEmoji(!emoji)}
+                        aria-label="Emoji selector"
+                      >
+                        <Smile size={22} />
+                      </button>
+                      {emoji && (
+                        <div className="emoji-popover">
+                          {[
+                            "😊",
+                            "❤️",
+                            "😂",
+                            "👍",
+                            "🎉",
+                            "🙌",
+                            "✨",
+                            "👋",
+                            "😢",
+                            "😍",
+                            "🙏",
+                            "🔥",
+                          ].map((value) => (
+                            <button
+                              type="button"
+                              key={value}
+                              onClick={() => {
+                                type(text + value);
+                                setEmoji(false);
+                              }}
+                            >
+                              {value}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-                <textarea
-                  value={text}
-                  onChange={(event) => type(event.target.value)}
-                  placeholder="Write a message…"
-                  rows={1}
-                  aria-label="Message"
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      submit(event);
-                    }
-                  }}
-                />
-                <VoiceRecorder disabled={uploading} send={upload} />
-                <button
-                  className="send-button"
-                  disabled={uploading || (!text.trim() && !file)}
-                  aria-label="Send message"
-                >
-                  <Send size={20} />
-                </button>
+                    <textarea
+                      ref={composerRef}
+                      value={text}
+                      onChange={(event) => type(event.target.value)}
+                      placeholder="Write a message…"
+                      rows={1}
+                      aria-label="Message"
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          submit(event);
+                        }
+                      }}
+                    />
+                  </>
+                )}
+                {!voiceActive && (text.trim() || file) ? (
+                  <button
+                    className="send-button"
+                    disabled={uploading}
+                    aria-label="Send message"
+                  >
+                    <Send size={20} />
+                  </button>
+                ) : (
+                  <VoiceRecorder
+                    key={id}
+                    disabled={uploading}
+                    send={upload}
+                    onActiveChange={setVoiceActive}
+                  />
+                )}
               </div>
             </form>
             )}
@@ -2058,26 +2412,53 @@ export function Chats({ groupsOnly = false }) {
               ) : (
                 <>
                   {!modal.message.deletedAt && (
+                    <div className="emoji-reactions">
+                      {["❤️", "👍", "😂", "😮", "😢", "🙏"].map((value) => {
+                        const myReaction = modal.message.reactions?.some(
+                          (row) =>
+                            String(row.user) === String(user._id) &&
+                            row.emoji === value,
+                        );
+                        return (
+                          <button
+                            key={value}
+                            type="button"
+                            className={myReaction ? "active" : ""}
+                            onClick={() =>
+                              messageAction(modal.message, "react", {
+                                emoji: myReaction ? "" : value,
+                              })
+                            }
+                          >
+                            {value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {!modal.message.deletedAt && (
                     <>
                       <button
                         onClick={() => messageAction(modal.message, "reply")}
                       >
-                        Reply
+                        <Reply size={16} /> Reply
                       </button>
-                      <button
-                        onClick={() => messageAction(modal.message, "copy")}
-                      >
-                        Copy text
-                      </button>
+                      {modal.message.text && !isPwaStandalone() && (
+                        <button
+                          onClick={() => messageAction(modal.message, "copy")}
+                        >
+                          <Copy size={16} /> Copy text
+                        </button>
+                      )}
                       <button
                         onClick={() => messageAction(modal.message, "forward")}
                       >
-                        Forward
+                        <Forward size={16} /> Forward
                       </button>
                       <button
                         onClick={() => messageAction(modal.message, "select")}
                       >
-                        Select message
+                        <CheckSquare size={16} /> Select messages
                       </button>
                       {modal.message.sender?._id === user._id && (
                         <>
@@ -2125,24 +2506,8 @@ export function Chats({ groupsOnly = false }) {
                         setModal({ type: "report", message: modal.message })
                       }
                     >
-                      Report message
+                      <Flag size={16} /> Report message
                     </button>
-                  )}
-                  {!modal.message.deletedAt && (
-                    <div className="emoji-reactions">
-                      {["❤️", "👍", "😂", "🎉", "😢", ""].map((value) => (
-                        <button
-                          key={value}
-                          onClick={() =>
-                            messageAction(modal.message, "react", {
-                              emoji: value,
-                            })
-                          }
-                        >
-                          {value || "Remove"}
-                        </button>
-                      ))}
-                    </div>
                   )}
                 </>
               )}

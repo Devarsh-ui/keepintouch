@@ -9,7 +9,6 @@ import {
   Bluetooth,
   Camera,
   CameraOff,
-  Check,
   Headphones,
   Maximize,
   Maximize2,
@@ -1806,7 +1805,20 @@ export function CallsProvider({ children }) {
   const activeOutputObj = audioOutputs.find(
     (d) => d.deviceId === selectedOutput,
   );
-  const currentOutputKind = classifyAudioLabel(activeOutputObj?.label || "");
+  const connectedHeadphone =
+    audioOutputs.find((d) => isHeadphoneDevice(d.label)) ||
+    audioInputs.find((d) => isHeadphoneDevice(d.label));
+  const headphoneIsBluetooth = /bluetooth|buds|airpods|hands-free|a2dp/i.test(
+    connectedHeadphone?.label || "",
+  );
+  const currentOutputKind =
+    audioRoute === "headphones" && connectedHeadphone
+      ? headphoneIsBluetooth
+        ? "bluetooth"
+        : "headphones"
+      : audioRoute === "speaker"
+        ? "speaker"
+        : "earpiece";
   const isSingleLiveVideo = Boolean(
     call && !call.otherDevice && call.type === "video" && call.status === "answered" && !conferenceGrid,
   );
@@ -2161,7 +2173,7 @@ export function CallsProvider({ children }) {
                   {audioMenuOpen && (
                     <div className="call-popover" role="dialog" aria-label="Audio output and microphone">
                       <div className="call-popover-head">
-                        <strong>Audio route</strong>
+                        <strong>Audio</strong>
                         <button
                           type="button"
                           className="icon-button"
@@ -2171,13 +2183,17 @@ export function CallsProvider({ children }) {
                           <X size={16} />
                         </button>
                       </div>
-                      <div className="call-route-grid" role="group" aria-label="Switch audio mode">
+                      <div
+                        className={`call-route-grid ${connectedHeadphone ? "three" : "two"}`}
+                        role="group"
+                        aria-label="Switch audio mode"
+                      >
                         <button
                           type="button"
                           className={`call-route-btn ${audioRoute === "earpiece" ? "active" : ""}`}
                           onClick={() => setAudioRouteMode("earpiece")}
                         >
-                          <Smartphone size={17} />
+                          <Smartphone size={18} />
                           <span>Phone</span>
                         </button>
                         <button
@@ -2185,88 +2201,26 @@ export function CallsProvider({ children }) {
                           className={`call-route-btn ${audioRoute === "speaker" ? "active" : ""}`}
                           onClick={() => setAudioRouteMode("speaker")}
                         >
-                          <Volume2 size={17} />
+                          <Volume2 size={18} />
                           <span>Speaker</span>
                         </button>
-                        <button
-                          type="button"
-                          className={`call-route-btn ${audioRoute === "headphones" ? "active" : ""}`}
-                          onClick={() => setAudioRouteMode("headphones")}
-                        >
-                          <Headphones size={17} />
-                          <span>Headphones</span>
-                        </button>
-                      </div>
-                      <div className="call-popover-section">
-                        <small>Output devices (only selected output receives sound)</small>
-                        {audioOutputs.length ? (
-                          audioOutputs.map((device, idx) => {
-                            const kind = classifyAudioLabel(device.label);
-                            const active =
-                              device.deviceId === selectedOutput ||
-                              (!selectedOutput && device.deviceId === "default");
-                            return (
-                              <button
-                                key={device.deviceId || idx}
-                                type="button"
-                                className={`call-device-option ${active ? "active" : ""}`}
-                                onClick={() => {
-                                  applyAudioOutput(device.deviceId).then(() =>
-                                    setAudioMenuOpen(false),
-                                  );
-                                }}
-                              >
-                                <AudioDeviceIcon kind={kind} />
-                                <span>
-                                  {device.label ||
-                                    (kind === "bluetooth"
-                                      ? "Bluetooth audio"
-                                      : `Speaker ${idx + 1}`)}
-                                </span>
-                                {active && <Check size={15} />}
-                              </button>
-                            );
-                          })
-                        ) : (
-                          <p className="call-device-hint">
-                            {sinkSupported
-                              ? "No alternate outputs listed yet. Plug in or pair headphones to select them."
-                              : "This mobile browser manages speaker & Bluetooth output through your phone's audio panel."}
-                          </p>
-                        )}
-                        {selectOutputSupported && (
+                        {connectedHeadphone && (
                           <button
                             type="button"
-                            className="btn btn-outline call-device-picker-btn"
-                            onClick={() => pickSystemAudioOutput()}
+                            className={`call-route-btn ${audioRoute === "headphones" ? "active" : ""}`}
+                            onClick={() => setAudioRouteMode("headphones")}
                           >
-                            <Bluetooth size={15} /> Choose Bluetooth / device
+                            {headphoneIsBluetooth ? (
+                              <Bluetooth size={18} />
+                            ) : (
+                              <Headphones size={18} />
+                            )}
+                            <span>
+                              {headphoneIsBluetooth ? "Bluetooth" : "Headphones"}
+                            </span>
                           </button>
                         )}
                       </div>
-                      {audioInputs.length > 1 && (
-                        <div className="call-popover-section">
-                          <small>Microphone (Phone / Bluetooth mic)</small>
-                          {audioInputs.map((device, idx) => {
-                            const kind = classifyAudioLabel(device.label);
-                            const active = device.deviceId === selectedInput;
-                            return (
-                              <button
-                                key={device.deviceId || idx}
-                                type="button"
-                                className={`call-device-option ${active ? "active" : ""}`}
-                                onClick={() => switchAudioInput(device.deviceId)}
-                              >
-                                <AudioDeviceIcon kind={kind} />
-                                <span>
-                                  {device.label || `Microphone ${idx + 1}`}
-                                </span>
-                                {active && <Check size={15} />}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </div>
                   )}
 
@@ -2355,21 +2309,10 @@ export function CallsProvider({ children }) {
                             setInviteOpen(false);
                             setAudioMenuOpen((prev) => !prev);
                           }}
-                          aria-label="Speaker and headphone audio"
-                          title="Phone / Speaker / Headphones"
+                          aria-label="Audio output"
+                          title="Phone / Speaker / Bluetooth"
                         >
-                          <AudioDeviceIcon
-                            kind={
-                              audioRoute === "headphones"
-                                ? isHeadphoneDevice(activeOutputObj?.label || "")
-                                  ? classifyAudioLabel(activeOutputObj?.label || "")
-                                  : "headphones"
-                                : audioRoute === "speaker"
-                                  ? "speaker"
-                                  : "earpiece"
-                            }
-                            size={22}
-                          />
+                          <AudioDeviceIcon kind={currentOutputKind} size={22} />
                         </button>
                         {call.type === "video" && (
                           <>

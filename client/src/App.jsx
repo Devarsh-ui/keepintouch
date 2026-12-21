@@ -75,16 +75,11 @@ function ServiceWorker() {
   } = useRegisterSW();
   const [online, setOnline] = useState(navigator.onLine);
   const [dismissed, setDismissed] = useState(false);
-  const [pwa, setPwa] = useState(
-    () =>
-      window.matchMedia("(display-mode: standalone)").matches ||
-      navigator.standalone === true,
-  );
+  const [pwa, setPwa] = useState(isPwaStandalone);
   useEffect(() => {
     const change = () => setOnline(navigator.onLine);
     const mode = window.matchMedia("(display-mode: standalone)");
-    const modeChange = () =>
-      setPwa(mode.matches || navigator.standalone === true);
+    const modeChange = () => setPwa(isPwaStandalone());
     window.addEventListener("online", change);
     window.addEventListener("offline", change);
     mode.addEventListener("change", modeChange);
@@ -94,6 +89,67 @@ function ServiceWorker() {
       mode.removeEventListener("change", modeChange);
     };
   }, []);
+  useEffect(() => {
+    document.documentElement.classList.toggle("is-pwa", pwa);
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      viewport.setAttribute(
+        "content",
+        pwa
+          ? "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+          : "width=device-width, initial-scale=1, viewport-fit=cover",
+      );
+    }
+    if (!pwa) return;
+    const isEditable = (target) =>
+      Boolean(target?.closest?.("input, textarea, [contenteditable='true']"));
+    const blockCopySelect = (event) => {
+      if (!isEditable(event.target)) event.preventDefault();
+    };
+    const blockWheelZoom = (event) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    };
+    const blockPinchZoom = (event) => {
+      if (event.touches?.length > 1) event.preventDefault();
+    };
+    const blockGesture = (event) => event.preventDefault();
+    const blockShortcut = (event) => {
+      const key = event.key?.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && ["+", "=", "-", "_", "0"].includes(key)) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        key === "f12" ||
+        (mod && event.shiftKey && ["i", "j", "c"].includes(key)) ||
+        (mod && key === "u") ||
+        (mod && key === "c" && !isEditable(event.target))
+      ) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("selectstart", blockCopySelect);
+    document.addEventListener("copy", blockCopySelect);
+    document.addEventListener("cut", blockCopySelect);
+    document.addEventListener("contextmenu", blockCopySelect);
+    document.addEventListener("keydown", blockShortcut);
+    document.addEventListener("wheel", blockWheelZoom, { passive: false });
+    document.addEventListener("touchmove", blockPinchZoom, { passive: false });
+    document.addEventListener("gesturestart", blockGesture, { passive: false });
+    document.addEventListener("gesturechange", blockGesture, { passive: false });
+    return () => {
+      document.removeEventListener("selectstart", blockCopySelect);
+      document.removeEventListener("copy", blockCopySelect);
+      document.removeEventListener("cut", blockCopySelect);
+      document.removeEventListener("contextmenu", blockCopySelect);
+      document.removeEventListener("keydown", blockShortcut);
+      document.removeEventListener("wheel", blockWheelZoom);
+      document.removeEventListener("touchmove", blockPinchZoom);
+      document.removeEventListener("gesturestart", blockGesture);
+      document.removeEventListener("gesturechange", blockGesture);
+    };
+  }, [pwa]);
   useEffect(() => {
     if (needRefresh) setDismissed(false);
   }, [needRefresh]);
