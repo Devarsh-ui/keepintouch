@@ -30,6 +30,7 @@ import {
   Modal,
   ThemeSelect,
   InstallButton,
+  useInstalledApp,
   dateText,
 } from "../components/common";
 import { PasswordField } from "./Auth";
@@ -670,6 +671,7 @@ export function UserSettings() {
   const sessions = useData("/users/sessions");
   const blocks = useData("/users/blocks");
   const [tab, setTab] = useState("appearance");
+  const installed = useInstalledApp();
   const [pwa, setPwa] = useState(isPwaStandalone);
   const [updateReady, setUpdateReady] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -801,7 +803,15 @@ export function UserSettings() {
               </div>
               <ThemeSelect />
             </div>
-            <div className="setting-row"><div><strong>Install Keep in Touch</strong><p>Open the app directly from your desktop or home screen.</p></div><InstallButton /></div>
+            {!installed && (
+              <div className="setting-row">
+                <div>
+                  <strong>Install Keep in Touch</strong>
+                  <p>Open the app directly from your desktop or home screen.</p>
+                </div>
+                <InstallButton />
+              </div>
+            )}
           </>)}
           {tab === "privacy" && (
             <>

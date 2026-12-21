@@ -317,19 +317,57 @@ small,
   justify-content: center;
   align-items: center;
   gap: 6px;
+  height: 32px;
+  padding: 0 12px;
   color: var(--accent);
-  padding: 8px 10px;
-  background: var(--accent-soft);
-  border: 1px solid transparent;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 650;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.install-compact:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.install-compact:active {
+  transform: scale(0.97);
+}
+.install-app-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 999px;
   white-space: nowrap;
 }
-.install-compact:hover { color: var(--accent); border-color: var(--accent); }
-.rail-install { width: 100%; flex-direction: column; padding: 8px 4px; gap: 3px; font-size: 10px; }
-.rail-install svg { width: 20px; height: 20px; }
-.mobile-install { margin-left: auto; margin-right: 9px; }
+.rail-install {
+  width: 100%;
+  height: auto;
+  flex-direction: column;
+  padding: 9px 4px;
+  gap: 4px;
+  font-size: 10px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.rail-install:hover {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+.rail-install svg { width: 18px; height: 18px; }
+.mobile-install {
+  margin-left: auto;
+  margin-right: 10px;
+  height: 32px;
+  padding: 0 11px;
+}
 .mobile-menu {
   display: none;
 }
