@@ -158,13 +158,67 @@ function CallRow({ call, userId, redial }) {
     </div>
   );
 }
-function Attachment({ media }) {
+const DOWNLOADED_KEY = "kit-downloaded-media";
+function readDownloadedIds() {
+  try {
+    const raw = localStorage.getItem(DOWNLOADED_KEY);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+function markMediaDownloaded(id) {
+  if (!id) return;
+  const set = readDownloadedIds();
+  set.add(String(id));
+  const list = [...set].slice(-500);
+  try {
+    localStorage.setItem(DOWNLOADED_KEY, JSON.stringify(list));
+  } catch {}
+  window.dispatchEvent(
+    new CustomEvent("kit-media-downloaded", { detail: { id: String(id) } }),
+  );
+}
+async function saveMediaFile(media) {
+  const data = await request("get", `/media/${media._id}?download=true`);
+  try {
+    const response = await fetch(data.url);
+    if (!response.ok) throw new Error();
+    const blob = await response.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = media.filename || "media";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+  } catch {
+    const link = document.createElement("a");
+    link.href = data.url;
+    link.download = media.filename || "media";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+  markMediaDownloaded(media._id);
+}
+function Attachment({ media, onOpen }) {
   const [url, setUrl] = useState("");
-  const [videoPlaying, setVideoPlaying] = useState(false);
-  const videoRef = useRef(null);
+  const [downloaded, setDownloaded] = useState(() =>
+    readDownloadedIds().has(String(media._id)),
+  );
+  useEffect(() => {
+    setDownloaded(readDownloadedIds().has(String(media._id)));
+    const onDownloaded = (event) => {
+      if (event.detail?.id === String(media._id)) setDownloaded(true);
+    };
+    window.addEventListener("kit-media-downloaded", onDownloaded);
+    return () =>
+      window.removeEventListener("kit-media-downloaded", onDownloaded);
+  }, [media._id]);
   useEffect(() => {
     let alive = true;
-    setVideoPlaying(false);
     request("get", `/media/${media._id}`)
       .then((data) => {
         if (alive) setUrl(data.url);
@@ -174,10 +228,11 @@ function Attachment({ media }) {
       alive = false;
     };
   }, [media._id]);
-  async function download() {
+  async function download(event) {
+    event?.stopPropagation?.();
     try {
-      const data = await request("get", `/media/${media._id}?download=true`);
-      window.open(data.url, "_blank", "noopener");
+      await saveMediaFile(media);
+      setDownloaded(true);
     } catch (err) {
       showError(err);
     }
@@ -190,7 +245,7 @@ function Attachment({ media }) {
   if (isVoice) {
     return (
       <div className="attachment attachment-voice">
-        <VoicePlayer src={url} onDownload={download} />
+        <VoicePlayer src={url} onDownload={downloaded ? null : download} />
       </div>
     );
   }
@@ -198,53 +253,50 @@ function Attachment({ media }) {
   if (isVideo) {
     return (
       <div className="attachment attachment-media">
-        <div className="video-attachment-card">
+        <div
+          className="video-attachment-card"
+          onClick={() => url && onOpen?.({ media, url })}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if ((event.key === "Enter" || event.key === " ") && url) {
+              event.preventDefault();
+              onOpen?.({ media, url });
+            }
+          }}
+          aria-label="Open video"
+        >
           {url ? (
-            <video
-              ref={videoRef}
-              src={url}
-              controls={videoPlaying}
-              playsInline
-              preload="metadata"
-              onPlay={() => setVideoPlaying(true)}
-              onPause={() => setVideoPlaying(false)}
-              onEnded={() => setVideoPlaying(false)}
-            />
+            <video src={url} playsInline preload="metadata" muted />
           ) : (
             <div className="media-loading-box">Loading video…</div>
           )}
-          {url && !videoPlaying && (
+          {url && (
             <div className="media-center-actions">
               <button
                 type="button"
                 className="media-center-btn play"
-                onClick={() => videoRef.current?.play().catch(() => {})}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpen?.({ media, url });
+                }}
                 aria-label="Play video"
-                title="Play video"
+                title="Watch video"
               >
                 <Play size={22} />
               </button>
-              <button
-                type="button"
-                className="media-center-btn"
-                onClick={download}
-                aria-label="Download video"
-                title="Save video (optional)"
-              >
-                <Download size={18} />
-              </button>
+              {!downloaded && (
+                <button
+                  type="button"
+                  className="media-center-btn"
+                  onClick={download}
+                  aria-label="Download video"
+                  title="Save video"
+                >
+                  <Download size={18} />
+                </button>
+              )}
             </div>
-          )}
-          {url && videoPlaying && (
-            <button
-              type="button"
-              className="media-corner-download"
-              onClick={download}
-              aria-label="Download video"
-              title="Save video"
-            >
-              <Download size={15} />
-            </button>
           )}
         </div>
       </div>
@@ -254,19 +306,31 @@ function Attachment({ media }) {
   if (isImage) {
     return (
       <div className="attachment attachment-media">
-        <div className="image-attachment-card">
+        <div
+          className="image-attachment-card"
+          onClick={() => url && onOpen?.({ media, url })}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if ((event.key === "Enter" || event.key === " ") && url) {
+              event.preventDefault();
+              onOpen?.({ media, url });
+            }
+          }}
+          aria-label="Open image"
+        >
           {url ? (
             <img src={url} alt={media.filename} />
           ) : (
             <div className="media-loading-box">Loading image…</div>
           )}
-          {url && (
+          {url && !downloaded && (
             <button
               type="button"
               className="media-center-btn image-center-download"
               onClick={download}
               aria-label="Download image"
-              title="Save image (optional)"
+              title="Save image"
             >
               <Download size={18} />
             </button>
@@ -282,14 +346,16 @@ function Attachment({ media }) {
         <FileText size={22} />
         {media.filename}
       </span>
-      <button
-        className="icon-button"
-        onClick={download}
-        title="Download attachment"
-        aria-label="Download attachment"
-      >
-        <Download size={17} />
-      </button>
+      {!downloaded && (
+        <button
+          className="icon-button"
+          onClick={download}
+          title="Download attachment"
+          aria-label="Download attachment"
+        >
+          <Download size={17} />
+        </button>
+      )}
     </div>
   );
 }
@@ -336,7 +402,7 @@ function MessageReceipt({ message }) {
     </span>
   );
 }
-function MessageRow({ message, own, reply, onAction, selected, onSelect }) {
+function MessageRow({ message, own, reply, onAction, onOpenMedia, selected, onSelect }) {
   const sender = message.sender?.name || "You";
   return (
     <div
@@ -357,7 +423,9 @@ function MessageRow({ message, own, reply, onAction, selected, onSelect }) {
                   {reply?.text || "Attachment or earlier message"}
                 </div>
               )}
-              {message.media && <Attachment media={message.media} />}
+              {message.media && (
+                <Attachment media={message.media} onOpen={onOpenMedia} />
+              )}
               <span className="message-text">{message.text}</span>
               {message.editedAt && <small className="muted">Edited</small>}
             </>
@@ -418,6 +486,22 @@ export function Chats({ groupsOnly = false }) {
   const [typing, setTyping] = useState("");
   const [reply, setReply] = useState(null);
   const [modal, setModal] = useState(null);
+  const [mediaViewer, setMediaViewer] = useState(null);
+  const [viewerDownloaded, setViewerDownloaded] = useState(false);
+
+  useEffect(() => {
+    setMediaViewer(null);
+  }, [id]);
+
+  useEffect(() => {
+    if (!mediaViewer?.media?._id) return;
+    setViewerDownloaded(readDownloadedIds().has(String(mediaViewer.media._id)));
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setMediaViewer(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mediaViewer]);
   const [actionPending, setActionPending] = useState(false);
   const [details, setDetails] = useState(false);
   const [file, setFile] = useState(null);
@@ -1290,6 +1374,7 @@ export function Chats({ groupsOnly = false }) {
                           onAction={(message) =>
                             setModal({ type: "message", message })
                           }
+                          onOpenMedia={setMediaViewer}
                           selected={selected.includes(row._id)}
                           onSelect={select}
                         />
@@ -2131,6 +2216,71 @@ export function Chats({ groupsOnly = false }) {
             </form>
           )}
         </Modal>
+      )}
+      {mediaViewer && (
+        <div
+          className="media-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={mediaViewer.media?.filename || "Media preview"}
+          onClick={() => setMediaViewer(null)}
+        >
+          <div
+            className="media-lightbox-bar"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="media-lightbox-btn"
+              onClick={() => setMediaViewer(null)}
+              aria-label="Back to chat"
+            >
+              <ArrowLeft size={20} />
+              <span>Back</span>
+            </button>
+            <strong className="media-lightbox-title">
+              {mediaViewer.media?.filename || "Media"}
+            </strong>
+            {!viewerDownloaded ? (
+              <button
+                type="button"
+                className="media-lightbox-btn"
+                onClick={async () => {
+                  try {
+                    await saveMediaFile(mediaViewer.media);
+                    setViewerDownloaded(true);
+                  } catch (err) {
+                    showError(err);
+                  }
+                }}
+                aria-label="Download media"
+              >
+                <Download size={18} />
+                <span>Save</span>
+              </button>
+            ) : (
+              <span className="media-lightbox-spacer" />
+            )}
+          </div>
+          <div
+            className="media-lightbox-stage"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {mediaViewer.media?.mime?.startsWith("video/") ? (
+              <video
+                src={mediaViewer.url}
+                controls
+                autoPlay
+                playsInline
+              />
+            ) : (
+              <img
+                src={mediaViewer.url}
+                alt={mediaViewer.media?.filename || "Preview"}
+              />
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

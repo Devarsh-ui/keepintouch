@@ -1926,6 +1926,61 @@ body.has-call-bar .dynamic-island {
   border-radius: 10px;
   overflow: hidden;
   background: #171622;
+  cursor: pointer;
+}
+.media-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: #0d0c14f2;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 20px;
+  gap: 12px;
+}
+.media-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #fff;
+}
+.media-lightbox-title {
+  flex: 1;
+  text-align: center;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.media-lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid #ffffff2b;
+  background: #ffffff14;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+.media-lightbox-spacer {
+  width: 72px;
+}
+.media-lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.media-lightbox-stage img,
+.media-lightbox-stage video {
+  max-width: min(96vw, 1100px);
+  max-height: calc(100dvh - 100px);
+  border-radius: 10px;
+  object-fit: contain;
 }
 .video-attachment-card video,
 .image-attachment-card img {
