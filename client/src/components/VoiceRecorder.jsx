@@ -1,6 +1,8 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Mic, Square, X, Send } from "lucide-react";
 import { showError } from "../store";
+import { VoicePlayer } from "./VoicePlayer";
+
 export function VoiceRecorder({ send, disabled }) {
   const recorder = useRef(null);
   const stream = useRef(null);
@@ -9,6 +11,7 @@ export function VoiceRecorder({ send, disabled }) {
   const [file, setFile] = useState(null);
   const [url, setUrl] = useState("");
   const [recording, setRecording] = useState(false);
+  const [sending, setSending] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (!recording) return;
@@ -46,12 +49,13 @@ export function VoiceRecorder({ send, disabled }) {
       );
       chunks.current = [];
       cancelled.current = false;
-      recorder.current.ondataavailable = (event) =>
-        chunks.current.push(event.data);
+      recorder.current.ondataavailable = (event) => {
+        if (event.data?.size) chunks.current.push(event.data);
+      };
       recorder.current.onstop = () => {
-        stream.current.getTracks().forEach((track) => track.stop());
-        if (!cancelled.current) {
-          const type = recorder.current.mimeType;
+        stream.current?.getTracks().forEach((track) => track.stop());
+        if (!cancelled.current && chunks.current.length) {
+          const type = recorder.current.mimeType || "audio/webm";
           const ext = type.includes("mp4")
             ? "m4a"
             : type.includes("ogg")
@@ -73,12 +77,19 @@ export function VoiceRecorder({ send, disabled }) {
   }
   function stop(cancel = false) {
     cancelled.current = cancel;
-    recorder.current?.stop();
+    if (recorder.current?.state && recorder.current.state !== "inactive") {
+      recorder.current.stop();
+    } else {
+      stream.current?.getTracks().forEach((track) => track.stop());
+      setRecording(false);
+    }
   }
   return recording ? (
     <div className="voice-controls">
       <span className="record-dot" />
-      {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
+      <span>
+        {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
+      </span>
       <button
         type="button"
         className="icon-button"
@@ -97,26 +108,33 @@ export function VoiceRecorder({ send, disabled }) {
       </button>
     </div>
   ) : file ? (
-    <div className="voice-controls">
-      <audio src={url} controls />
+    <div className="voice-controls voice-preview-wrap">
+      <VoicePlayer src={url} compact />
       <button
         type="button"
         className="icon-button"
+        disabled={sending}
         onClick={() => setFile(null)}
         aria-label="Discard recording"
       >
-        <X />
+        <X size={18} />
       </button>
       <button
         type="button"
-        className="icon-button"
+        className="icon-button send-voice-btn"
+        disabled={sending}
         onClick={async () => {
-          await send(file, "voice");
-          setFile(null);
+          setSending(true);
+          try {
+            await send(file, "voice");
+            setFile(null);
+          } finally {
+            setSending(false);
+          }
         }}
         aria-label="Send recording"
       >
-        <Send />
+        <Send size={18} />
       </button>
     </div>
   ) : (

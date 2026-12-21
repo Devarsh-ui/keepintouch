@@ -33,6 +33,7 @@ import {
   blocked,
   connected,
   directConversation,
+  emitSession,
   emitUser,
   notify,
   requireMember,
@@ -134,7 +135,7 @@ userRouter.get("/sessions", async (req, res) =>
       revokedAt: null,
       expiresAt: { $gt: new Date() },
     })
-      .select("device createdAt updatedAt expiresAt")
+      .select("device pwa createdAt updatedAt expiresAt")
       .lean()
       .then((rows) =>
         rows.map((row) => ({
@@ -151,6 +152,7 @@ userRouter.delete("/sessions/:id", async (req, res) => {
     { revokedAt: new Date() },
   );
   await PushSubscription.deleteMany({ session: id, user: req.user.id });
+  emitSession(id, "revoked");
   res.json({ success: true });
 });
 export async function deleteAccount(user) {

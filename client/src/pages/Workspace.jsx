@@ -836,6 +836,7 @@ export function UserSettings() {
                   <div>
                     <strong>
                       {row.current ? "Current device" : "Device session"}
+                      {row.pwa ? " · App (stays signed in)" : ""}
                     </strong>
                     <p>{row.device}</p>
                     <small>{dateText(row.createdAt)}</small>

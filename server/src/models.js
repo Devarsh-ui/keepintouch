@@ -87,6 +87,7 @@ export const Session = model("Session", {
   expiresAt: { type: Date, expires: 0 },
   revokedAt: Date,
   remember: Boolean,
+  pwa: { type: Boolean, default: false },
 });
 export const Connection = model(
   "Connection",

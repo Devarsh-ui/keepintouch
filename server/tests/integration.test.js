@@ -707,6 +707,9 @@ test(
       const cMeshAnswer = new Promise((resolve) => sc.once("call:answer", resolve));
       assert.equal((await event(sb, "call:answer", { id: confCall.data._id, target: c.data.user._id, signal: { type: "answer", sdp: "v=0" } })).error, undefined);
       assert.equal((await cMeshAnswer).from, bId);
+      const bMediaState = new Promise((resolve) => sb.once("call:media-state", resolve));
+      assert.equal((await event(sa, "call:media-state", { id: confCall.data._id, camera: false, muted: true })).error, undefined);
+      assert.equal((await bMediaState).camera, false);
       const bLeftNotice = new Promise((resolve) => sb.once("call:participant-left", resolve));
       assert.equal((await event(sc, "call:end", { id: confCall.data._id })).error, undefined);
       assert.equal((await bLeftNotice).user, c.data.user._id);
@@ -823,6 +826,23 @@ test(
         password: "DifferentPass123!",
       });
       assert.equal(login.status, 200);
+      const pwaLogin = await req("post", "/auth/login", {
+        identifier: "bob",
+        password: "DifferentPass123!",
+        pwa: true,
+      });
+      assert.equal(pwaLogin.status, 200);
+      const bobSessions = await req("get", "/users/sessions", undefined, pwaLogin.data.accessToken);
+      const currentPwa = bobSessions.data.find((s) => s.current);
+      const webSession = bobSessions.data.find((s) => !s.current);
+      assert.equal(currentPwa.pwa, true);
+      assert.equal(webSession.pwa, false);
+      assert.ok(new Date(currentPwa.expiresAt).getTime() - Date.now() > 365 * 86400000);
+      assert.ok(new Date(webSession.expiresAt).getTime() - Date.now() <= 2 * 86400000);
+      const pwaRefresh = await req("post", "/auth/refresh", { pwa: true }, undefined, pwaLogin.cookie);
+      assert.equal(pwaRefresh.status, 200);
+      const afterPwaRefresh = await req("get", "/users/sessions", undefined, pwaRefresh.data.accessToken);
+      assert.equal(afterPwaRefresh.data.find((s) => s.current).pwa, true);
       const refreshed = await req(
         "post",
         "/auth/refresh",

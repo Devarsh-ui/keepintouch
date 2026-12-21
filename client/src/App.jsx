@@ -41,6 +41,8 @@ const AdminModule = lazy(() =>
 );
 import {
   clearSession,
+  isPwaStandalone,
+  lastRefreshAt,
   profile,
   refresh,
   session,
@@ -138,7 +140,7 @@ function Runtime() {
   const locationPath = useRef(location.pathname);
   locationPath.current = location.pathname;
   useEffect(() => {
-    refresh().catch(() => dispatch(session(null)));
+    refresh().catch(() => {});
     request("get", "/public/settings")
       .then((value) => dispatch(updateSettings(value)))
       .catch(() => {});
@@ -174,8 +176,17 @@ function Runtime() {
   }, [token]);
   useEffect(() => {
     const reconnectIfReady = () => {
-      if (store.getState().token && !socket.connected && navigator.onLine)
-        socket.connect();
+      const state = store.getState();
+      if (!navigator.onLine || !state.user) return;
+      if (!state.token || Date.now() - lastRefreshAt() > 5 * 60_000) {
+        refresh()
+          .then((data) => {
+            if (data?.accessToken && !socket.connected) socket.connect();
+          })
+          .catch(() => {});
+        return;
+      }
+      if (!socket.connected) socket.connect();
     };
     window.addEventListener("online", reconnectIfReady);
     window.addEventListener("focus", reconnectIfReady);

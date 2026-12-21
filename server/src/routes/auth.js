@@ -152,11 +152,15 @@ function refreshToken(sessionId) {
   return `${nonce}.${hash(`${sessionId}:${nonce}`)}`;
 }
 
-async function newSession(user, req, res, remember = false) {
-  const duration = (remember ? 30 : 1) * 86400000;
+async function newSession(user, req, res, remember = false, pwa = false) {
+  const persistent = Boolean(pwa);
+  const effectiveRemember = persistent || remember;
+  const duration = persistent ? 3650 * 86400000 : (remember ? 30 : 1) * 86400000;
+  const cookieMaxAge = persistent ? 400 * 86400000 : remember ? duration : undefined;
   const session = new Session({
     user: user.id,
-    remember,
+    remember: effectiveRemember,
+    pwa: persistent,
     device: (req.get("user-agent") || "Unknown device").slice(0, 250),
     authenticatedAt: new Date(),
     expiresAt: new Date(Date.now() + duration),
@@ -166,7 +170,7 @@ async function newSession(user, req, res, remember = false) {
   await session.save();
   res.cookie("kit_refresh", `${session.id}.${refresh}`, {
     ...cookie,
-    ...(remember ? { maxAge: duration } : {}),
+    ...(cookieMaxAge ? { maxAge: cookieMaxAge } : {}),
   });
   return { user: pickUser(user), accessToken: accessToken(user, session) };
 }
@@ -194,7 +198,9 @@ authRouter.post("/register", limiter, async (req, res) => {
   res.status(201).json({ message: "Check your email for a verification code" });
 });
 authRouter.post("/verify", otpLimiter, async (req, res) => {
-  const data = z.object({ email, code: otp }).parse(req.body);
+  const data = z
+    .object({ email, code: otp, pwa: z.boolean().default(false) })
+    .parse(req.body);
   const user = await User.findOne({
     email: data.email,
     emailVerified: false,
@@ -204,7 +210,7 @@ authRouter.post("/verify", otpLimiter, async (req, res) => {
   await consumeChallenge(user, "registration", data.code);
   user.emailVerified = true;
   await user.save();
-  res.json(await newSession(user, req, res));
+  res.json(await newSession(user, req, res, data.pwa, data.pwa));
 });
 authRouter.post("/resend", otpLimiter, async (req, res) => {
   const data = z
@@ -228,6 +234,7 @@ authRouter.post("/login", limiter, accountLoginLimiter, async (req, res) => {
       identifier: z.string().trim().min(1).max(254),
       password: z.string().max(72),
       remember: z.boolean().default(false),
+      pwa: z.boolean().default(false),
     })
     .parse(req.body);
   const identifier = data.identifier.toLowerCase();
@@ -243,7 +250,7 @@ authRouter.post("/login", limiter, accountLoginLimiter, async (req, res) => {
   if (!user.emailVerified) fail(403, "Verify your email before signing in");
   if (user.role === "admin")
     await Audit.create({ actor: user.id, action: "admin login" });
-  res.json(await newSession(user, req, res, data.remember));
+  res.json(await newSession(user, req, res, data.remember, data.pwa));
 });
 authRouter.post("/refresh", limiter, async (req, res) => {
   const [sid, nonce, signature] = (req.cookies.kit_refresh || "").split(".");
@@ -272,17 +279,27 @@ authRouter.post("/refresh", limiter, async (req, res) => {
   if (!user || user.status !== "active" || !user.emailVerified)
     fail(401, "Session expired");
   const next = refreshToken(sid);
+  const isPwa = Boolean(session.pwa || req.body?.pwa);
+  const nextExpires = isPwa
+    ? new Date(Date.now() + 3650 * 86400000)
+    : session.expiresAt;
   const rotated = await Session.findOneAndUpdate(
     { _id: sid, digest, revokedAt: null },
-    { digest: hash(next) },
+    {
+      digest: hash(next),
+      ...(isPwa ? { pwa: true, remember: true, expiresAt: nextExpires } : {}),
+    },
     { returnDocument: "after" },
   );
   if (!rotated) fail(401, "Session expired");
+  const cookieMaxAge = isPwa
+    ? 400 * 86400000
+    : rotated.remember
+      ? Math.max(0, rotated.expiresAt.getTime() - Date.now())
+      : undefined;
   res.cookie("kit_refresh", `${sid}.${next}`, {
     ...cookie,
-    ...(session.remember
-      ? { maxAge: session.expiresAt.getTime() - Date.now() }
-      : {}),
+    ...(cookieMaxAge ? { maxAge: cookieMaxAge } : {}),
   });
   res.json({ user: pickUser(user), accessToken: accessToken(user, rotated) });
 });

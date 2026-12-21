@@ -30,7 +30,7 @@ import { useSelector } from "react-redux";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Avatar } from "./common";
 import { emit, refresh, request, showError, socket, store, toast } from "../store";
-import { playCallTone, unlockCallAudio } from "../services/callAudio";
+import { playCallTone, setCallAudioSink, unlockCallAudio } from "../services/callAudio";
 import {
   hasActivePushSubscription,
   showLocalNotification,
@@ -66,26 +66,34 @@ function classifyAudioLabel(label = "") {
     return "bluetooth";
   if (/headphone|headset|earphone|usb audio/.test(lower)) return "headphones";
   if (/earpiece|receiver|handset/.test(lower)) return "earpiece";
-  return "speaker";
+  if (/speaker/.test(lower)) return "speaker";
+  return "earpiece";
+}
+
+function isHeadphoneDevice(label = "") {
+  const kind = classifyAudioLabel(label);
+  return kind === "bluetooth" || kind === "headphones";
 }
 
 function AudioDeviceIcon({ kind, size = 16 }) {
   if (kind === "bluetooth") return <Bluetooth size={size} />;
   if (kind === "headphones") return <Headphones size={size} />;
-  if (kind === "earpiece") return <Smartphone size={size} />;
-  return <Volume2 size={size} />;
+  if (kind === "speaker") return <Volume2 size={size} />;
+  return <Smartphone size={size} />;
 }
 
 function ConferenceTile({
   stream,
   person,
   videoCall,
+  cameraOff = false,
   statusLabel,
   attachMedia,
   sinkId,
 }) {
   const mediaRef = useRef(null);
-  const hasVideo = Boolean(stream?.getVideoTracks?.().length);
+  const showAvatar =
+    cameraOff || !stream?.getVideoTracks?.().some((t) => t.readyState === "live");
 
   useEffect(() => {
     const el = mediaRef.current;
@@ -105,15 +113,11 @@ function ConferenceTile({
     <div className="conference-tile">
       {videoCall ? (
         <>
-          <video
-            ref={mediaRef}
-            autoPlay
-            playsInline
-            style={hasVideo ? undefined : { opacity: 0 }}
-          />
-          {!hasVideo && (
+          <video ref={mediaRef} autoPlay playsInline />
+          {showAvatar && (
             <div className="conference-avatar-fallback">
               <Avatar person={person} size={64} />
+              <span>{cameraOff ? "Camera off" : ""}</span>
             </div>
           )}
         </>
@@ -152,12 +156,14 @@ export function CallsProvider({ children }) {
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const [audioOutputs, setAudioOutputs] = useState([]);
   const [audioInputs, setAudioInputs] = useState([]);
-  const [selectedOutput, setSelectedOutput] = useState("default");
+  const [audioRoute, setAudioRoute] = useState("earpiece");
+  const [selectedOutput, setSelectedOutput] = useState("");
   const [selectedInput, setSelectedInput] = useState("");
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteSearch, setInviteSearch] = useState("");
   const [connections, setConnections] = useState([]);
   const [invitingId, setInvitingId] = useState("");
+  const [remoteMediaState, setRemoteMediaState] = useState({});
 
   const current = useRef(call);
   const userRef = useRef(user);
@@ -185,12 +191,15 @@ export function CallsProvider({ children }) {
   const lastRecoveryRef = useRef(0);
   const mutedRef = useRef(false);
   const cameraRef = useRef(true);
-  const selectedOutputRef = useRef("default");
+  const selectedOutputRef = useRef("");
+  const audioRouteRef = useRef("earpiece");
+  const pipWindowRef = useRef(null);
   const pendingCallActionRef = useRef(null);
 
   mutedRef.current = muted;
   cameraRef.current = camera;
   selectedOutputRef.current = selectedOutput;
+  audioRouteRef.current = audioRoute;
 
   const preferences = user?.notifications || {};
   const preferencesRef = useRef(preferences);
@@ -296,6 +305,11 @@ export function CallsProvider({ children }) {
     ) {
       return remoteEl;
     }
+    for (const el of remoteTileElsRef.current.values()) {
+      if (el?.tagName === "VIDEO" && el.readyState >= 1 && el.videoWidth > 0) {
+        return el;
+      }
+    }
     const localEl = localVideo.current;
     if (localEl && localEl.tagName === "VIDEO" && localEl.readyState >= 1) {
       return localEl;
@@ -303,42 +317,112 @@ export function CallsProvider({ children }) {
     return remoteEl?.tagName === "VIDEO" ? remoteEl : localEl;
   }
 
-  async function enterSystemPip() {
-    const active = current.current;
-    if (
-      !active ||
-      active.otherDevice ||
-      active.type !== "video" ||
-      active.status !== "answered"
-    ) {
+  async function openDocumentPip(active) {
+    if (!window.documentPictureInPicture?.requestWindow) return false;
+    if (pipWindowRef.current && !pipWindowRef.current.closed) return true;
+    try {
+      const pipWin = await window.documentPictureInPicture.requestWindow({
+        width: 300,
+        height: active.type === "video" ? 230 : 140,
+      });
+      pipWindowRef.current = pipWin;
+      const doc = pipWin.document;
+      doc.body.style.cssText =
+        "margin:0;padding:12px;background:#191826;color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;height:100vh;box-sizing:border-box;";
+      const header = doc.createElement("div");
+      header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;";
+      const titleEl = doc.createElement("strong");
+      titleEl.textContent = active.group
+        ? active.conversationName || "Conference call"
+        : active.peer?.name || "Active call";
+      const badgeEl = doc.createElement("span");
+      badgeEl.style.opacity = "0.75";
+      badgeEl.textContent = active.type === "video" ? "Video call" : "Voice call";
+      header.append(titleEl, badgeEl);
+      doc.body.appendChild(header);
+
+      const firstStream =
+        remoteStreamsRef.current.get(primaryPeerId(active)) ||
+        remoteStreamsRef.current.values().next().value;
+      if (active.type === "video" && firstStream) {
+        const vid = doc.createElement("video");
+        vid.autoplay = true;
+        vid.playsInline = true;
+        vid.muted = true;
+        vid.srcObject = firstStream;
+        vid.style.cssText =
+          "width:100%;flex:1;min-height:90px;object-fit:cover;border-radius:10px;margin:8px 0;background:#111;";
+        doc.body.appendChild(vid);
+        vid.play?.().catch(() => {});
+      }
+
+      const controls = doc.createElement("div");
+      controls.style.cssText = "display:flex;gap:8px;justify-content:center;";
+      const muteBtn = doc.createElement("button");
+      muteBtn.textContent = mutedRef.current ? "Unmute" : "Mute";
+      muteBtn.style.cssText =
+        "border:0;border-radius:8px;padding:8px 12px;background:#2f2e42;color:#fff;cursor:pointer;font-weight:600;";
+      muteBtn.onclick = () => {
+        toggleMute();
+        muteBtn.textContent = mutedRef.current ? "Unmute" : "Mute";
+      };
+      const endBtn = doc.createElement("button");
+      endBtn.textContent = "End";
+      endBtn.style.cssText =
+        "border:0;border-radius:8px;padding:8px 14px;background:#be465e;color:#fff;cursor:pointer;font-weight:600;";
+      endBtn.onclick = () => {
+        pipWin.close();
+        end(false);
+      };
+      controls.append(muteBtn, endBtn);
+      doc.body.appendChild(controls);
+      pipWin.addEventListener("pagehide", () => {
+        if (pipWindowRef.current === pipWin) pipWindowRef.current = null;
+      });
+      return true;
+    } catch {
       return false;
     }
-    const target = pipTargetVideo();
-    if (!target) return false;
-    if (document.pictureInPictureElement === target) return true;
-    try {
-      if (
-        document.pictureInPictureEnabled &&
-        typeof target.requestPictureInPicture === "function"
-      ) {
-        if (target.paused) await target.play().catch(() => {});
-        await target.requestPictureInPicture();
-        return true;
+  }
+
+  async function enterSystemPip() {
+    const active = current.current;
+    if (!active || active.otherDevice || active.status !== "answered") {
+      return false;
+    }
+    if (active.type === "video") {
+      const target = pipTargetVideo();
+      if (target) {
+        if (document.pictureInPictureElement === target) return true;
+        try {
+          if (
+            document.pictureInPictureEnabled &&
+            typeof target.requestPictureInPicture === "function"
+          ) {
+            if (target.paused) await target.play().catch(() => {});
+            await target.requestPictureInPicture();
+            return true;
+          }
+          if (
+            typeof target.webkitSupportsPresentationMode === "function" &&
+            target.webkitSupportsPresentationMode("picture-in-picture")
+          ) {
+            if (target.paused) await target.play().catch(() => {});
+            target.webkitSetPresentationMode("picture-in-picture");
+            return true;
+          }
+        } catch {}
       }
-      if (
-        typeof target.webkitSupportsPresentationMode === "function" &&
-        target.webkitSupportsPresentationMode("picture-in-picture")
-      ) {
-        if (target.paused) await target.play().catch(() => {});
-        target.webkitSetPresentationMode("picture-in-picture");
-        return true;
-      }
-    } catch {}
-    return false;
+    }
+    return openDocumentPip(active);
   }
 
   async function exitSystemPip() {
     try {
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        pipWindowRef.current.close();
+      }
+      pipWindowRef.current = null;
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
       }
@@ -399,6 +483,16 @@ export function CallsProvider({ children }) {
     }
   }
 
+  function emitMediaState(cameraOn = cameraRef.current, mutedOn = mutedRef.current) {
+    const activeId = current.current?._id;
+    if (!activeId || !socket.connected || current.current?.otherDevice) return;
+    emit("call:media-state", {
+      id: activeId,
+      camera: Boolean(cameraOn),
+      muted: Boolean(mutedOn),
+    }).catch(() => {});
+  }
+
   function toggleMute() {
     const nextMuted = !mutedRef.current;
     local.current
@@ -406,6 +500,7 @@ export function CallsProvider({ children }) {
       .forEach((track) => (track.enabled = !nextMuted));
     mutedRef.current = nextMuted;
     setMuted(nextMuted);
+    emitMediaState(cameraRef.current, nextMuted);
   }
 
   function toggleCamera() {
@@ -415,6 +510,7 @@ export function CallsProvider({ children }) {
       .forEach((track) => (track.enabled = nextCamera));
     cameraRef.current = nextCamera;
     setCamera(nextCamera);
+    emitMediaState(nextCamera, mutedRef.current);
   }
 
   function cleanup(clearStorage = true) {
@@ -431,6 +527,7 @@ export function CallsProvider({ children }) {
     setStream(null);
     setMuted(false);
     setCamera(true);
+    setRemoteMediaState({});
     facingModeRef.current = "user";
     setDuration(0);
     setConnection("Connecting");
@@ -438,8 +535,10 @@ export function CallsProvider({ children }) {
     setDockPos(null);
     setAudioMenuOpen(false);
     setInviteOpen(false);
-    setSelectedOutput("default");
+    setAudioRoute("earpiece");
+    setSelectedOutput("");
     setSelectedInput("");
+    setCallAudioSink("").catch(() => {});
     earlyAvailability.current = null;
     if (clearStorage) update(null);
     else {
@@ -511,7 +610,7 @@ export function CallsProvider({ children }) {
     }
   }
 
-  async function refreshAudioDevices() {
+  async function refreshAudioDevices(autoApply = false) {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
@@ -519,10 +618,17 @@ export function CallsProvider({ children }) {
       const inputs = devices.filter((d) => d.kind === "audioinput");
       setAudioOutputs(outputs);
       setAudioInputs(inputs);
+      const hasHeadphones =
+        outputs.some((d) => isHeadphoneDevice(d.label)) ||
+        inputs.some((d) => isHeadphoneDevice(d.label));
+      if (autoApply) {
+        const nextRoute = hasHeadphones ? "headphones" : "earpiece";
+        await setAudioRouteMode(nextRoute, { outputs, inputs, silent: true });
+      }
     } catch {}
   }
 
-  async function applyAudioOutput(deviceId) {
+  async function applyAudioOutput(deviceId, explicitRoute = null) {
     selectedOutputRef.current = deviceId;
     setSelectedOutput(deviceId);
     const targets = [
@@ -537,47 +643,139 @@ export function CallsProvider({ children }) {
           applied = true;
         } catch (err) {
           showError(err);
-          return;
+          return false;
         }
       }
     }
-    if (!applied && !sinkSupported) {
-      store.dispatch(
-        toast(
-          "Your mobile browser routes call speaker and Bluetooth output through your device audio controls.",
-        ),
-      );
+    await setCallAudioSink(deviceId);
+    const chosen = audioOutputs.find((d) => d.deviceId === deviceId);
+    if (explicitRoute) {
+      setAudioRoute(explicitRoute);
+      audioRouteRef.current = explicitRoute;
+    } else if (chosen) {
+      const nextRoute = isHeadphoneDevice(chosen.label)
+        ? "headphones"
+        : classifyAudioLabel(chosen.label) === "speaker"
+          ? "speaker"
+          : "earpiece";
+      setAudioRoute(nextRoute);
+      audioRouteRef.current = nextRoute;
     }
-    const matchingOutput = audioOutputs.find((d) => d.deviceId === deviceId);
-    if (
-      matchingOutput &&
-      classifyAudioLabel(matchingOutput.label) === "bluetooth"
-    ) {
+    if (chosen && isHeadphoneDevice(chosen.label)) {
       const matchingMic = audioInputs.find(
         (d) =>
-          d.groupId &&
-          d.groupId === matchingOutput.groupId &&
-          d.deviceId !== selectedInput,
+          (d.groupId && d.groupId === chosen.groupId) ||
+          isHeadphoneDevice(d.label),
       );
-      if (matchingMic) {
+      if (matchingMic && matchingMic.deviceId !== selectedInput) {
         switchAudioInput(matchingMic.deviceId).catch(() => {});
       }
     }
-    setAudioMenuOpen(false);
+    return applied;
   }
 
-  async function pickSystemAudioOutput() {
+  async function setAudioRouteMode(
+    mode,
+    { outputs = audioOutputs, inputs = audioInputs, silent = false } = {},
+  ) {
+    setAudioRoute(mode);
+    audioRouteRef.current = mode;
+
+    if (mode === "headphones") {
+      const hpOut = outputs.find((d) => isHeadphoneDevice(d.label));
+      const hpIn =
+        inputs.find((d) => hpOut?.groupId && d.groupId === hpOut.groupId) ||
+        inputs.find((d) => isHeadphoneDevice(d.label));
+
+      if (hpOut && sinkSupported) {
+        await applyAudioOutput(hpOut.deviceId, "headphones");
+      } else if (!hpOut && !hpIn && !silent) {
+        if (selectOutputSupported) {
+          await pickSystemAudioOutput("headphones");
+          return;
+        }
+        store.dispatch(
+          toast(
+            "Connect wired or Bluetooth headphones to switch audio strictly to headphones.",
+          ),
+        );
+        return;
+      }
+      if (hpIn && hpIn.deviceId !== selectedInput) {
+        await switchAudioInput(hpIn.deviceId, false);
+      }
+      if (!silent) setAudioMenuOpen(false);
+      return;
+    }
+
+    if (mode === "speaker") {
+      const spkOut =
+        outputs.find(
+          (d) =>
+            classifyAudioLabel(d.label) === "speaker" &&
+            !isHeadphoneDevice(d.label),
+        ) || outputs.find((d) => d.deviceId === "default");
+      const spkIn = inputs.find((d) => /speakerphone|speaker/i.test(d.label));
+      if (spkOut && sinkSupported) {
+        await applyAudioOutput(spkOut.deviceId, "speaker");
+      } else if (!spkIn && !silent) {
+        store.dispatch(
+          toast(
+            "Use your phone's speaker button or volume panel if your browser locks loudspeaker routing.",
+          ),
+        );
+      }
+      if (spkIn && spkIn.deviceId !== selectedInput) {
+        await switchAudioInput(spkIn.deviceId, false);
+      }
+      if (!silent) setAudioMenuOpen(false);
+      return;
+    }
+
+    // Default "earpiece": Phone receiver / built-in mic (never speaker or headphones if avoidable)
+    const earOut =
+      outputs.find((d) => /earpiece|receiver|handset/i.test(d.label)) ||
+      outputs.find((d) => d.deviceId === "communications") ||
+      outputs.find(
+        (d) =>
+          !isHeadphoneDevice(d.label) &&
+          classifyAudioLabel(d.label) !== "speaker",
+      ) ||
+      outputs.find((d) => d.deviceId === "default");
+    const earIn =
+      inputs.find(
+        (d) =>
+          d.deviceId !== "default" &&
+          !isHeadphoneDevice(d.label) &&
+          !/speakerphone/i.test(d.label),
+      ) || inputs.find((d) => d.deviceId === "default");
+
+    if (earOut && sinkSupported) {
+      await applyAudioOutput(earOut.deviceId, "earpiece");
+    } else if (sinkSupported) {
+      await applyAudioOutput("", "earpiece");
+    }
+    if (earIn && earIn.deviceId !== selectedInput) {
+      await switchAudioInput(earIn.deviceId, false);
+    }
+    if (!silent) setAudioMenuOpen(false);
+  }
+
+  async function pickSystemAudioOutput(explicitRoute = null) {
     if (!selectOutputSupported) return;
     try {
       const chosen = await navigator.mediaDevices.selectAudioOutput();
-      await refreshAudioDevices();
-      if (chosen?.deviceId) await applyAudioOutput(chosen.deviceId);
+      await refreshAudioDevices(false);
+      if (chosen?.deviceId) {
+        await applyAudioOutput(chosen.deviceId, explicitRoute);
+        setAudioMenuOpen(false);
+      }
     } catch (err) {
       if (err?.name !== "AbortError") showError(err);
     }
   }
 
-  async function switchAudioInput(deviceId) {
+  async function switchAudioInput(deviceId, closeMenu = true) {
     const streamNow = local.current;
     if (!streamNow || !deviceId) return;
     const oldTrack = streamNow.getAudioTracks()[0];
@@ -596,7 +794,7 @@ export function CallsProvider({ children }) {
       streamNow.addTrack(next);
       setSelectedInput(next.getSettings?.().deviceId || deviceId);
       setStream(new MediaStream(streamNow.getTracks()));
-      setAudioMenuOpen(false);
+      if (closeMenu) setAudioMenuOpen(false);
     } catch (err) {
       showError(err);
     }
@@ -1092,6 +1290,17 @@ export function CallsProvider({ children }) {
       clearStale();
       if (current.current?._id === row._id) cleanup();
     };
+    const mediaStateChanged = ({ id, from, camera: camOn, muted: isMuted }) => {
+      if (current.current?._id !== id || !from) return;
+      setRemoteMediaState((prev) => ({
+        ...prev,
+        [from]: {
+          ...prev[from],
+          ...(typeof camOn === "boolean" ? { camera: camOn } : {}),
+          ...(typeof isMuted === "boolean" ? { muted: isMuted } : {}),
+        },
+      }));
+    };
     if (socket.connected) scheduleStaleCheck();
     const bindings = {
       connect: scheduleStaleCheck,
@@ -1101,6 +1310,7 @@ export function CallsProvider({ children }) {
       "call:rejoin": rejoin,
       "call:availability": availability,
       "call:accepted": accepted,
+      "call:media-state": mediaStateChanged,
       "call:participants": participantsChanged,
       "call:participant-joined": participantsChanged,
       "call:participant-left": participantLeft,
@@ -1144,8 +1354,8 @@ export function CallsProvider({ children }) {
   // Refresh audio output / Bluetooth devices whenever call is active or devices change.
   useEffect(() => {
     if (!call || call.otherDevice) return;
-    refreshAudioDevices();
-    const onDeviceChange = () => refreshAudioDevices();
+    refreshAudioDevices(call.status === "answered");
+    const onDeviceChange = () => refreshAudioDevices(true);
     navigator.mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
     return () =>
       navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
@@ -1313,11 +1523,9 @@ export function CallsProvider({ children }) {
       );
       bindAction(
         "enterpictureinpicture",
-        call.type === "video"
-          ? () => {
-              enterSystemPip();
-            }
-          : null,
+        () => {
+          enterSystemPip();
+        },
       );
     }
     const handleBackgroundTransition = () => {
@@ -1325,7 +1533,7 @@ export function CallsProvider({ children }) {
       if (!active || active.otherDevice || active.status !== "answered") return;
       if (document.visibilityState === "hidden") {
         releaseWakeLock();
-        if (active.type === "video") enterSystemPip();
+        enterSystemPip();
         return;
       }
       requestWakeLock();
@@ -1823,6 +2031,7 @@ export function CallsProvider({ children }) {
                         stream={item.stream}
                         person={item.person}
                         videoCall
+                        cameraOff={remoteMediaState[item.id]?.camera === false}
                         statusLabel={item.statusLabel}
                         sinkId={selectedOutput}
                         attachMedia={(el) => {
@@ -1832,24 +2041,54 @@ export function CallsProvider({ children }) {
                       />
                     ))}
                   </div>
-                  <video
-                    ref={localVideo}
-                    className="local-video"
-                    muted
-                    autoPlay
-                    playsInline
-                  />
+                  <div className="local-video-wrap">
+                    <video
+                      ref={localVideo}
+                      className="local-video"
+                      muted
+                      autoPlay
+                      playsInline
+                    />
+                    {!camera && (
+                      <div className="local-avatar-fallback">
+                        <Avatar person={user} size={minimized ? 30 : 48} />
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="video-frame">
                   <video ref={remoteVideo} autoPlay playsInline />
-                  <video
-                    ref={localVideo}
-                    className="local-video"
-                    muted
-                    autoPlay
-                    playsInline
-                  />
+                  {(remoteMediaState[singlePeerKey]?.camera === false ||
+                    !primaryRemoteStream
+                      ?.getVideoTracks?.()
+                      .some((t) => t.readyState === "live")) && (
+                    <div className="video-avatar-fallback">
+                      <Avatar
+                        person={call.peer || { name: callTitle }}
+                        size={minimized ? 56 : 112}
+                      />
+                      <span>
+                        {remoteMediaState[singlePeerKey]?.camera === false
+                          ? `${call.peer?.name || "Caller"} turned off camera`
+                          : "Connecting video…"}
+                      </span>
+                    </div>
+                  )}
+                  <div className="local-video-wrap">
+                    <video
+                      ref={localVideo}
+                      className="local-video"
+                      muted
+                      autoPlay
+                      playsInline
+                    />
+                    {!camera && (
+                      <div className="local-avatar-fallback">
+                        <Avatar person={user} size={minimized ? 30 : 48} />
+                      </div>
+                    )}
+                  </div>
                 </div>
               )
             ) : call.group &&
@@ -1922,7 +2161,7 @@ export function CallsProvider({ children }) {
                   {audioMenuOpen && (
                     <div className="call-popover" role="dialog" aria-label="Audio output and microphone">
                       <div className="call-popover-head">
-                        <strong>Speaker & Bluetooth audio</strong>
+                        <strong>Audio route</strong>
                         <button
                           type="button"
                           className="icon-button"
@@ -1932,21 +2171,50 @@ export function CallsProvider({ children }) {
                           <X size={16} />
                         </button>
                       </div>
+                      <div className="call-route-grid" role="group" aria-label="Switch audio mode">
+                        <button
+                          type="button"
+                          className={`call-route-btn ${audioRoute === "earpiece" ? "active" : ""}`}
+                          onClick={() => setAudioRouteMode("earpiece")}
+                        >
+                          <Smartphone size={17} />
+                          <span>Phone</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`call-route-btn ${audioRoute === "speaker" ? "active" : ""}`}
+                          onClick={() => setAudioRouteMode("speaker")}
+                        >
+                          <Volume2 size={17} />
+                          <span>Speaker</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`call-route-btn ${audioRoute === "headphones" ? "active" : ""}`}
+                          onClick={() => setAudioRouteMode("headphones")}
+                        >
+                          <Headphones size={17} />
+                          <span>Headphones</span>
+                        </button>
+                      </div>
                       <div className="call-popover-section">
-                        <small>Output audio (Speaker / Earpiece / Bluetooth)</small>
+                        <small>Output devices (only selected output receives sound)</small>
                         {audioOutputs.length ? (
                           audioOutputs.map((device, idx) => {
                             const kind = classifyAudioLabel(device.label);
                             const active =
                               device.deviceId === selectedOutput ||
-                              (selectedOutput === "default" &&
-                                device.deviceId === "default");
+                              (!selectedOutput && device.deviceId === "default");
                             return (
                               <button
                                 key={device.deviceId || idx}
                                 type="button"
                                 className={`call-device-option ${active ? "active" : ""}`}
-                                onClick={() => applyAudioOutput(device.deviceId)}
+                                onClick={() => {
+                                  applyAudioOutput(device.deviceId).then(() =>
+                                    setAudioMenuOpen(false),
+                                  );
+                                }}
                               >
                                 <AudioDeviceIcon kind={kind} />
                                 <span>
@@ -1962,17 +2230,17 @@ export function CallsProvider({ children }) {
                         ) : (
                           <p className="call-device-hint">
                             {sinkSupported
-                              ? "No alternate speakers detected yet. Pair Bluetooth or plug headphones to switch."
-                              : "This mobile browser manages speaker & Bluetooth output through your phone's audio controls."}
+                              ? "No alternate outputs listed yet. Plug in or pair headphones to select them."
+                              : "This mobile browser manages speaker & Bluetooth output through your phone's audio panel."}
                           </p>
                         )}
                         {selectOutputSupported && (
                           <button
                             type="button"
                             className="btn btn-outline call-device-picker-btn"
-                            onClick={pickSystemAudioOutput}
+                            onClick={() => pickSystemAudioOutput()}
                           >
-                            <Bluetooth size={15} /> Choose Bluetooth / speaker
+                            <Bluetooth size={15} /> Choose Bluetooth / device
                           </button>
                         )}
                       </div>
@@ -2087,10 +2355,21 @@ export function CallsProvider({ children }) {
                             setInviteOpen(false);
                             setAudioMenuOpen((prev) => !prev);
                           }}
-                          aria-label="Speaker and Bluetooth audio"
-                          title="Speaker / Audio / Bluetooth"
+                          aria-label="Speaker and headphone audio"
+                          title="Phone / Speaker / Headphones"
                         >
-                          <AudioDeviceIcon kind={currentOutputKind} size={22} />
+                          <AudioDeviceIcon
+                            kind={
+                              audioRoute === "headphones"
+                                ? isHeadphoneDevice(activeOutputObj?.label || "")
+                                  ? classifyAudioLabel(activeOutputObj?.label || "")
+                                  : "headphones"
+                                : audioRoute === "speaker"
+                                  ? "speaker"
+                                  : "earpiece"
+                            }
+                            size={22}
+                          />
                         </button>
                         {call.type === "video" && (
                           <>
@@ -2120,27 +2399,32 @@ export function CallsProvider({ children }) {
                             >
                               <Maximize />
                             </button>
-                            {(document.pictureInPictureEnabled ||
-                              typeof HTMLVideoElement?.prototype
-                                ?.webkitSetPresentationMode === "function") && (
-                              <button
-                                className="call-button"
-                                aria-label="Picture in picture"
-                                onClick={() =>
-                                  enterSystemPip().then((ok) => {
-                                    if (!ok)
-                                      showError(
-                                        new Error(
-                                          "Picture-in-picture is unavailable on this browser.",
-                                        ),
-                                      );
-                                  })
-                                }
-                              >
-                                <PictureInPicture2 />
-                              </button>
-                            )}
                           </>
+                        )}
+                        {(call.type === "video"
+                          ? document.pictureInPictureEnabled ||
+                            typeof HTMLVideoElement?.prototype
+                              ?.webkitSetPresentationMode === "function" ||
+                            Boolean(window.documentPictureInPicture?.requestWindow)
+                          : Boolean(
+                              window.documentPictureInPicture?.requestWindow,
+                            )) && (
+                          <button
+                            className="call-button"
+                            aria-label="Picture in picture"
+                            onClick={() =>
+                              enterSystemPip().then((ok) => {
+                                if (!ok)
+                                  showError(
+                                    new Error(
+                                      "Picture-in-picture is unavailable on this browser.",
+                                    ),
+                                  );
+                              })
+                            }
+                          >
+                            <PictureInPicture2 />
+                          </button>
                         )}
                         <button
                           className={`call-button ${inviteOpen ? "active" : ""}`}

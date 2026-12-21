@@ -442,6 +442,8 @@ export async function callEvent(user, socket, event, input) {
       id: objectId,
       target: objectId.optional(),
       user: objectId.optional(),
+      camera: z.boolean().optional(),
+      muted: z.boolean().optional(),
       signal: z.unknown().optional(),
     })
     .parse(input);
@@ -488,6 +490,19 @@ export async function callEvent(user, socket, event, input) {
         id: call.id,
         reachable: true,
       });
+    }
+    return { success: true };
+  }
+
+  if (event === "media-state") {
+    const payload = {
+      id: call.id,
+      from: user.id,
+      ...(typeof data.camera === "boolean" ? { camera: data.camera } : {}),
+      ...(typeof data.muted === "boolean" ? { muted: data.muted } : {}),
+    };
+    for (const [memberId, memberSession] of sessions.members.entries()) {
+      if (memberId !== user.id) emitSession(memberSession, "call:media-state", payload);
     }
     return { success: true };
   }

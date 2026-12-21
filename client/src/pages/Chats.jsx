@@ -19,6 +19,7 @@ import {
   PhoneOutgoing,
   Pencil,
   Pin,
+  Play,
   Plus,
   Reply,
   Search,
@@ -38,6 +39,7 @@ import {
   dateText,
 } from "../components/common";
 import { VoiceRecorder } from "../components/VoiceRecorder";
+import { VoicePlayer } from "../components/VoicePlayer";
 import { useCalls } from "../components/Calls";
 import { useData, action } from "../hooks/useData";
 import { emit, refresh, request, showError, socket, store, toast } from "../store";
@@ -158,9 +160,11 @@ function CallRow({ call, userId, redial }) {
 }
 function Attachment({ media }) {
   const [url, setUrl] = useState("");
-  const audio = useRef(null);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const videoRef = useRef(null);
   useEffect(() => {
     let alive = true;
+    setVideoPlaying(false);
     request("get", `/media/${media._id}`)
       .then((data) => {
         if (alive) setUrl(data.url);
@@ -178,37 +182,106 @@ function Attachment({ media }) {
       showError(err);
     }
   }
+  const isVoice =
+    media.mime?.startsWith("audio/") || media.category === "voice";
+  const isVideo = media.mime?.startsWith("video/");
+  const isImage = media.mime?.startsWith("image/");
+
+  if (isVoice) {
+    return (
+      <div className="attachment attachment-voice">
+        <VoicePlayer src={url} onDownload={download} />
+      </div>
+    );
+  }
+
+  if (isVideo) {
+    return (
+      <div className="attachment attachment-media">
+        <div className="video-attachment-card">
+          {url ? (
+            <video
+              ref={videoRef}
+              src={url}
+              controls={videoPlaying}
+              playsInline
+              preload="metadata"
+              onPlay={() => setVideoPlaying(true)}
+              onPause={() => setVideoPlaying(false)}
+              onEnded={() => setVideoPlaying(false)}
+            />
+          ) : (
+            <div className="media-loading-box">Loading video…</div>
+          )}
+          {url && !videoPlaying && (
+            <div className="media-center-actions">
+              <button
+                type="button"
+                className="media-center-btn play"
+                onClick={() => videoRef.current?.play().catch(() => {})}
+                aria-label="Play video"
+                title="Play video"
+              >
+                <Play size={22} />
+              </button>
+              <button
+                type="button"
+                className="media-center-btn"
+                onClick={download}
+                aria-label="Download video"
+                title="Save video (optional)"
+              >
+                <Download size={18} />
+              </button>
+            </div>
+          )}
+          {url && videoPlaying && (
+            <button
+              type="button"
+              className="media-corner-download"
+              onClick={download}
+              aria-label="Download video"
+              title="Save video"
+            >
+              <Download size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (isImage) {
+    return (
+      <div className="attachment attachment-media">
+        <div className="image-attachment-card">
+          {url ? (
+            <img src={url} alt={media.filename} />
+          ) : (
+            <div className="media-loading-box">Loading image…</div>
+          )}
+          {url && (
+            <button
+              type="button"
+              className="media-center-btn image-center-download"
+              onClick={download}
+              aria-label="Download image"
+              title="Save image (optional)"
+            >
+              <Download size={18} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="attachment">
-      {url && media.mime?.startsWith("image/") ? (
-        <img src={url} alt={media.filename} />
-      ) : url &&
-        (media.mime?.startsWith("audio/") || media.category === "voice") ? (
-        <div className="audio-attachment">
-          <audio ref={audio} controls src={url} />
-          <select
-            aria-label="Playback speed"
-            defaultValue="1"
-            className="form-select form-select-sm"
-            onChange={(event) => {
-              audio.current.playbackRate = Number(event.target.value);
-            }}
-          >
-            {[0.75, 1, 1.5, 2].map((speed) => (
-              <option key={speed} value={speed}>
-                {speed}×
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : url && media.mime?.startsWith("video/") ? (
-        <video controls src={url} />
-      ) : (
-        <span className="attachment-file">
-          <FileText size={22} />
-          {media.filename}
-        </span>
-      )}
+      <span className="attachment-file">
+        <FileText size={22} />
+        {media.filename}
+      </span>
       <button
         className="icon-button"
         onClick={download}

@@ -15,11 +15,22 @@ const patterns = {
 };
 
 let audioContext;
+let sinkId = "";
+
+export async function setCallAudioSink(deviceId = "") {
+  sinkId = deviceId || "";
+  if (audioContext && typeof audioContext.setSinkId === "function") {
+    await audioContext.setSinkId(sinkId).catch(() => {});
+  }
+}
 
 export async function unlockCallAudio() {
   const AudioContext = window.AudioContext || window.webkitAudioContext;
   if (!AudioContext) return false;
   audioContext ||= new AudioContext();
+  if (sinkId && typeof audioContext.setSinkId === "function") {
+    await audioContext.setSinkId(sinkId).catch(() => {});
+  }
   if (audioContext.state === "suspended") await audioContext.resume();
   return audioContext.state === "running";
 }
