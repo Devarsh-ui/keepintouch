@@ -104,7 +104,13 @@ function callSummary(call, userId) {
     seconds >= 60
       ? `${Math.floor(seconds / 60)} min ${seconds % 60} sec`
       : `${seconds} sec`;
-  const name = call.type === "video" ? "Video call" : "Voice call";
+  const name = call.group
+    ? call.type === "video"
+      ? "Group video call"
+      : "Group voice call"
+    : call.type === "video"
+      ? "Video call"
+      : "Voice call";
   const status =
     {
       ringing: own ? "Calling…" : "Incoming call",
@@ -1056,20 +1062,50 @@ export function Chats({ groupsOnly = false }) {
                     "Group conversation"}
                 </small>
               </div>
-              {conversation.type === "direct" && (
+              {(conversation.type === "direct" || conversation.type === "group") && (
                 <>
                   <button
                     className="icon-button"
-                    disabled={directDisconnected}
-                    onClick={() => calls.start(id, "voice", conversation.peer)}
+                    disabled={
+                      directDisconnected ||
+                      (conversation.type === "group" &&
+                        conversation.permissions?.send === "admins" &&
+                        conversation.settings?.role !== "admin")
+                    }
+                    onClick={() =>
+                      calls.start(
+                        id,
+                        "voice",
+                        conversation.peer || {
+                          _id: conversation._id,
+                          name: conversation.name,
+                          avatar: conversation.avatar,
+                        },
+                      )
+                    }
                     aria-label="Voice call"
                   >
                     <Phone size={21} />
                   </button>
                   <button
                     className="icon-button"
-                    disabled={directDisconnected}
-                    onClick={() => calls.start(id, "video", conversation.peer)}
+                    disabled={
+                      directDisconnected ||
+                      (conversation.type === "group" &&
+                        conversation.permissions?.send === "admins" &&
+                        conversation.settings?.role !== "admin")
+                    }
+                    onClick={() =>
+                      calls.start(
+                        id,
+                        "video",
+                        conversation.peer || {
+                          _id: conversation._id,
+                          name: conversation.name,
+                          avatar: conversation.avatar,
+                        },
+                      )
+                    }
                     aria-label="Video call"
                   >
                     <Video size={23} />
@@ -1162,7 +1198,15 @@ export function Chats({ groupsOnly = false }) {
                           call={row}
                           userId={user._id}
                           redial={() =>
-                            calls.start(id, row.type, conversation.peer)
+                            calls.start(
+                              id,
+                              row.type,
+                              conversation.peer || {
+                                _id: conversation._id,
+                                name: conversation.name,
+                                avatar: conversation.avatar,
+                              },
+                            )
                           }
                         />
                       ) : (

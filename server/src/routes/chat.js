@@ -324,9 +324,14 @@ chatRouter.get("/conversations", async (req, res) => {
             ),
           },
         }),
-        conversation.type === "direct"
+        conversation.type === "direct" || conversation.type === "group"
           ? Call.findOne({
               conversation: conversation.id,
+              $or: [
+                { caller: req.user.id },
+                { recipient: req.user.id },
+                { participants: req.user.id },
+              ],
               ...(member.clearedAt && { createdAt: { $gt: member.clearedAt } }),
             })
               .sort({ _id: -1 })
@@ -592,10 +597,14 @@ chatRouter.get("/:id/messages", async (req, res) => {
   };
   const [messages, calls] = await Promise.all([
     Message.find(filter).sort({ _id: -1 }).limit(41),
-    !q && conversation.type === "direct"
+    !q
       ? Call.find({
           conversation: conversation.id,
-          $or: [{ caller: req.user.id }, { recipient: req.user.id }],
+          $or: [
+            { caller: req.user.id },
+            { recipient: req.user.id },
+            { participants: req.user.id },
+          ],
           ...(cursor && { _id: { $lt: cursor } }),
           ...(membership.clearedAt && {
             createdAt: { $gt: membership.clearedAt },

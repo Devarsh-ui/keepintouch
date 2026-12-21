@@ -6,8 +6,11 @@ import React, {
   useState,
 } from "react";
 import {
+  Bluetooth,
   Camera,
   CameraOff,
+  Check,
+  Headphones,
   Maximize,
   Maximize2,
   MessageCircle,
@@ -16,14 +19,17 @@ import {
   Phone,
   PhoneOff,
   PictureInPicture2,
+  Smartphone,
   SwitchCamera,
+  UserPlus,
   Video,
   Volume2,
+  X,
 } from "lucide-react";
 import { useSelector } from "react-redux";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Avatar } from "./common";
-import { emit, refresh, request, showError, socket, store } from "../store";
+import { emit, refresh, request, showError, socket, store, toast } from "../store";
 import { playCallTone, unlockCallAudio } from "../services/callAudio";
 import {
   hasActivePushSubscription,
@@ -34,6 +40,9 @@ const Context = createContext(null);
 export const useCalls = () => useContext(Context);
 const CALL_KEY = "kit-active-call";
 const CALL_MIN_KEY = "kit-call-minimized";
+const PRIMARY_PEER = "__primary__";
+const RING_MS = 40_000;
+
 function readSavedCall() {
   try {
     const raw = sessionStorage.getItem(CALL_KEY);
@@ -42,6 +51,7 @@ function readSavedCall() {
     return null;
   }
 }
+
 function readSavedMinimized() {
   try {
     return sessionStorage.getItem(CALL_MIN_KEY) === "1";
@@ -49,6 +59,78 @@ function readSavedMinimized() {
     return false;
   }
 }
+
+function classifyAudioLabel(label = "") {
+  const lower = label.toLowerCase();
+  if (/bluetooth|buds|airpods|hands-free|hf\b|a2dp|wireless/.test(lower))
+    return "bluetooth";
+  if (/headphone|headset|earphone|usb audio/.test(lower)) return "headphones";
+  if (/earpiece|receiver|handset/.test(lower)) return "earpiece";
+  return "speaker";
+}
+
+function AudioDeviceIcon({ kind, size = 16 }) {
+  if (kind === "bluetooth") return <Bluetooth size={size} />;
+  if (kind === "headphones") return <Headphones size={size} />;
+  if (kind === "earpiece") return <Smartphone size={size} />;
+  return <Volume2 size={size} />;
+}
+
+function ConferenceTile({
+  stream,
+  person,
+  videoCall,
+  statusLabel,
+  attachMedia,
+  sinkId,
+}) {
+  const mediaRef = useRef(null);
+  const hasVideo = Boolean(stream?.getVideoTracks?.().length);
+
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    attachMedia(el);
+    el.srcObject = stream || null;
+    if (stream) {
+      el.play?.().catch(() => {});
+      if (sinkId && typeof el.setSinkId === "function") {
+        el.setSinkId(sinkId).catch(() => {});
+      }
+    }
+    return () => attachMedia(null);
+  }, [stream, sinkId, videoCall]);
+
+  return (
+    <div className="conference-tile">
+      {videoCall ? (
+        <>
+          <video
+            ref={mediaRef}
+            autoPlay
+            playsInline
+            style={hasVideo ? undefined : { opacity: 0 }}
+          />
+          {!hasVideo && (
+            <div className="conference-avatar-fallback">
+              <Avatar person={person} size={64} />
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="conference-voice-tile">
+          <Avatar person={person} size={68} />
+          <audio ref={mediaRef} autoPlay />
+        </div>
+      )}
+      <div className="conference-tile-label">
+        <span>{person?.name || "Participant"}</span>
+        {statusLabel && <small>{statusLabel}</small>}
+      </div>
+    </div>
+  );
+}
+
 export function CallsProvider({ children }) {
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
@@ -59,40 +141,91 @@ export function CallsProvider({ children }) {
   const [online, setOnline] = useState(navigator.onLine);
   const [signalingOnline, setSignalingOnline] = useState(socket.connected);
   const [audioReady, setAudioReady] = useState(false);
-  const current = useRef(call);
-  const busy = useRef(false);
-  const earlyAvailability = useRef(null);
-  const answerPlayed = useRef(call?.status === "answered" ? call._id : null);
-  const restored = useRef(false);
-  const pc = useRef(null);
-  const local = useRef(null);
-  const remote = useRef(null);
-  const candidates = useRef([]);
-  const disconnectTimer = useRef(null);
   const [stream, setStream] = useState(null);
-  const [remoteStream, setRemoteStream] = useState(null);
+  const [remoteStreams, setRemoteStreams] = useState({});
   const [connection, setConnection] = useState("Connecting");
   const [muted, setMuted] = useState(false);
   const [camera, setCamera] = useState(true);
   const [switching, setSwitching] = useState(false);
-  const switchingCamera = useRef(false);
-  const facingModeRef = useRef("user");
   const [duration, setDuration] = useState(0);
   const [dockPos, setDockPos] = useState(null);
+  const [audioMenuOpen, setAudioMenuOpen] = useState(false);
+  const [audioOutputs, setAudioOutputs] = useState([]);
+  const [audioInputs, setAudioInputs] = useState([]);
+  const [selectedOutput, setSelectedOutput] = useState("default");
+  const [selectedInput, setSelectedInput] = useState("");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteSearch, setInviteSearch] = useState("");
+  const [connections, setConnections] = useState([]);
+  const [invitingId, setInvitingId] = useState("");
+
+  const current = useRef(call);
+  const userRef = useRef(user);
+  userRef.current = user;
+  const busy = useRef(false);
+  const earlyAvailability = useRef(null);
+  const answerPlayed = useRef(call?.status === "answered" ? call._id : null);
+  const restored = useRef(false);
+  const peersRef = useRef(new Map());
+  const remoteStreamsRef = useRef(new Map());
+  const peerStatesRef = useRef(new Map());
+  const candidatesRef = useRef(new Map());
+  const iceCacheRef = useRef(null);
+  const local = useRef(null);
+  const disconnectTimer = useRef(null);
   const dockRef = useRef(null);
   const dragRef = useRef(null);
   const localVideo = useRef(null);
   const remoteVideo = useRef(null);
+  const remoteTileElsRef = useRef(new Map());
+  const switchingCamera = useRef(false);
+  const facingModeRef = useRef("user");
   const wakeLockRef = useRef(null);
   const renegotiatingRef = useRef(false);
   const lastRecoveryRef = useRef(0);
   const mutedRef = useRef(false);
   const cameraRef = useRef(true);
+  const selectedOutputRef = useRef("default");
+  const pendingCallActionRef = useRef(null);
+
   mutedRef.current = muted;
   cameraRef.current = camera;
+  selectedOutputRef.current = selectedOutput;
+
   const preferences = user?.notifications || {};
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
+
+  const sinkSupported =
+    typeof HTMLMediaElement !== "undefined" &&
+    typeof HTMLMediaElement.prototype.setSinkId === "function";
+  const selectOutputSupported =
+    typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.selectAudioOutput === "function";
+
+  function primaryPeerId(row = current.current) {
+    if (!row) return PRIMARY_PEER;
+    const selfId = userRef.current?._id;
+    if (row.direction === "outgoing" || String(row.caller) === String(selfId)) {
+      return row.recipient || PRIMARY_PEER;
+    }
+    return row.caller || PRIMARY_PEER;
+  }
+
+  function syncRemoteStreamsState() {
+    setRemoteStreams(Object.fromEntries(remoteStreamsRef.current.entries()));
+  }
+
+  function syncAggregateConnectionState() {
+    const states = [...peerStatesRef.current.values()];
+    if (!states.length) return;
+    if (states.includes("connected")) setConnection("connected");
+    else if (states.includes("connecting") || states.includes("new"))
+      setConnection("connecting");
+    else if (states.includes("disconnected")) setConnection("disconnected");
+    else if (states.includes("failed")) setConnection("failed");
+  }
+
   function update(value) {
     current.current = value;
     setCall(value);
@@ -104,20 +237,55 @@ export function CallsProvider({ children }) {
       }
     } catch {}
   }
+
   useEffect(() => {
     try {
       if (call) sessionStorage.setItem(CALL_MIN_KEY, minimized ? "1" : "0");
     } catch {}
   }, [minimized, call?._id]);
-  function resetPeer() {
-    clearTimeout(disconnectTimer.current);
-    if (pc.current) pc.current.onconnectionstatechange = null;
-    pc.current?.close();
-    pc.current = null;
-    remote.current = null;
-    candidates.current = [];
-    setRemoteStream(null);
+
+  function closePeer(peerKey) {
+    const conn = peersRef.current.get(peerKey);
+    if (conn) {
+      conn.onconnectionstatechange = null;
+      conn.close();
+      peersRef.current.delete(peerKey);
+    }
+    peerStatesRef.current.delete(peerKey);
+    remoteStreamsRef.current.delete(peerKey);
+    candidatesRef.current.delete(peerKey);
+    syncRemoteStreamsState();
+    syncAggregateConnectionState();
   }
+
+  function resetPeers() {
+    clearTimeout(disconnectTimer.current);
+    for (const conn of peersRef.current.values()) {
+      conn.onconnectionstatechange = null;
+      conn.close();
+    }
+    peersRef.current.clear();
+    peerStatesRef.current.clear();
+    remoteStreamsRef.current.clear();
+    candidatesRef.current.clear();
+    setRemoteStreams({});
+  }
+
+  function clearCallNotifications() {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg?.getNotifications?.() || [])
+      .then((notes) => {
+        for (const note of notes) {
+          if (note.tag === "kit-call" || note.tag?.startsWith("kit-call-")) {
+            note.close();
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
   function pipTargetVideo() {
     const remoteEl = remoteVideo.current;
     if (
@@ -134,6 +302,7 @@ export function CallsProvider({ children }) {
     }
     return remoteEl?.tagName === "VIDEO" ? remoteEl : localEl;
   }
+
   async function enterSystemPip() {
     const active = current.current;
     if (
@@ -167,6 +336,7 @@ export function CallsProvider({ children }) {
     } catch {}
     return false;
   }
+
   async function exitSystemPip() {
     try {
       if (document.pictureInPictureElement) {
@@ -181,11 +351,13 @@ export function CallsProvider({ children }) {
       }
     } catch {}
   }
+
   function releaseWakeLock() {
     const lock = wakeLockRef.current;
     wakeLockRef.current = null;
     lock?.release?.().catch(() => {});
   }
+
   async function requestWakeLock() {
     if (
       wakeLockRef.current ||
@@ -208,6 +380,7 @@ export function CallsProvider({ children }) {
       });
     } catch {}
   }
+
   function clearMediaSession() {
     if (!("mediaSession" in navigator)) return;
     try {
@@ -225,6 +398,7 @@ export function CallsProvider({ children }) {
       } catch {}
     }
   }
+
   function toggleMute() {
     const nextMuted = !mutedRef.current;
     local.current
@@ -233,6 +407,7 @@ export function CallsProvider({ children }) {
     mutedRef.current = nextMuted;
     setMuted(nextMuted);
   }
+
   function toggleCamera() {
     const nextCamera = !cameraRef.current;
     local.current
@@ -241,13 +416,16 @@ export function CallsProvider({ children }) {
     cameraRef.current = nextCamera;
     setCamera(nextCamera);
   }
+
   function cleanup(clearStorage = true) {
-    resetPeer();
+    resetPeers();
     releaseWakeLock();
     clearMediaSession();
     exitSystemPip();
+    clearCallNotifications();
     renegotiatingRef.current = false;
     lastRecoveryRef.current = 0;
+    iceCacheRef.current = null;
     local.current?.getTracks().forEach((track) => track.stop());
     local.current = null;
     setStream(null);
@@ -258,6 +436,10 @@ export function CallsProvider({ children }) {
     setConnection("Connecting");
     setMinimized(false);
     setDockPos(null);
+    setAudioMenuOpen(false);
+    setInviteOpen(false);
+    setSelectedOutput("default");
+    setSelectedInput("");
     earlyAvailability.current = null;
     if (clearStorage) update(null);
     else {
@@ -265,6 +447,7 @@ export function CallsProvider({ children }) {
       setCall(null);
     }
   }
+
   async function acquireMedia(constraints) {
     try {
       return await navigator.mediaDevices.getUserMedia(constraints);
@@ -274,6 +457,7 @@ export function CallsProvider({ children }) {
       return navigator.mediaDevices.getUserMedia(constraints);
     }
   }
+
   async function media(type) {
     if (!navigator.mediaDevices?.getUserMedia)
       throw new Error(
@@ -288,8 +472,11 @@ export function CallsProvider({ children }) {
       facingModeRef.current =
         detected === "environment" ? "environment" : "user";
     }
+    const audioId = captured.getAudioTracks()[0]?.getSettings?.().deviceId;
+    if (audioId) setSelectedInput(audioId);
     return captured;
   }
+
   async function ensureSocket() {
     if (!navigator.onLine) return false;
     if (socket.connected) return true;
@@ -309,10 +496,112 @@ export function CallsProvider({ children }) {
       socket.once("connect", onConnect);
     });
   }
+
   function setLocalMedia(value) {
     local.current = value;
     setStream(value);
   }
+
+  async function replaceSenderTracks(kind, nextTrack) {
+    for (const conn of peersRef.current.values()) {
+      const sender = conn
+        .getSenders()
+        .find((item) => item.track?.kind === kind);
+      if (sender) await sender.replaceTrack(nextTrack);
+    }
+  }
+
+  async function refreshAudioDevices() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const outputs = devices.filter((d) => d.kind === "audiooutput");
+      const inputs = devices.filter((d) => d.kind === "audioinput");
+      setAudioOutputs(outputs);
+      setAudioInputs(inputs);
+    } catch {}
+  }
+
+  async function applyAudioOutput(deviceId) {
+    selectedOutputRef.current = deviceId;
+    setSelectedOutput(deviceId);
+    const targets = [
+      remoteVideo.current,
+      ...remoteTileElsRef.current.values(),
+    ].filter(Boolean);
+    let applied = false;
+    for (const el of targets) {
+      if (typeof el.setSinkId === "function") {
+        try {
+          await el.setSinkId(deviceId);
+          applied = true;
+        } catch (err) {
+          showError(err);
+          return;
+        }
+      }
+    }
+    if (!applied && !sinkSupported) {
+      store.dispatch(
+        toast(
+          "Your mobile browser routes call speaker and Bluetooth output through your device audio controls.",
+        ),
+      );
+    }
+    const matchingOutput = audioOutputs.find((d) => d.deviceId === deviceId);
+    if (
+      matchingOutput &&
+      classifyAudioLabel(matchingOutput.label) === "bluetooth"
+    ) {
+      const matchingMic = audioInputs.find(
+        (d) =>
+          d.groupId &&
+          d.groupId === matchingOutput.groupId &&
+          d.deviceId !== selectedInput,
+      );
+      if (matchingMic) {
+        switchAudioInput(matchingMic.deviceId).catch(() => {});
+      }
+    }
+    setAudioMenuOpen(false);
+  }
+
+  async function pickSystemAudioOutput() {
+    if (!selectOutputSupported) return;
+    try {
+      const chosen = await navigator.mediaDevices.selectAudioOutput();
+      await refreshAudioDevices();
+      if (chosen?.deviceId) await applyAudioOutput(chosen.deviceId);
+    } catch (err) {
+      if (err?.name !== "AbortError") showError(err);
+    }
+  }
+
+  async function switchAudioInput(deviceId) {
+    const streamNow = local.current;
+    if (!streamNow || !deviceId) return;
+    const oldTrack = streamNow.getAudioTracks()[0];
+    try {
+      const fresh = await acquireMedia({
+        audio: { deviceId: { exact: deviceId } },
+      });
+      const next = fresh.getAudioTracks()[0];
+      if (!next) return;
+      next.enabled = !mutedRef.current;
+      await replaceSenderTracks("audio", next);
+      if (oldTrack) {
+        streamNow.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      streamNow.addTrack(next);
+      setSelectedInput(next.getSettings?.().deviceId || deviceId);
+      setStream(new MediaStream(streamNow.getTracks()));
+      setAudioMenuOpen(false);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
   async function signalEnd(id, reject = false) {
     const action = reject ? "reject" : "end";
     try {
@@ -322,34 +611,62 @@ export function CallsProvider({ children }) {
       await request("post", `/calls/${id}/${action}`).catch(() => {});
     }
   }
-  async function peer(id) {
-    if (pc.current) return pc.current;
+
+  async function getIceServers() {
+    if (iceCacheRef.current) return iceCacheRef.current;
     const iceServers = await request("get", "/calls/ice");
+    iceCacheRef.current = iceServers;
+    return iceServers;
+  }
+
+  async function peer(id, peerKey = primaryPeerId()) {
+    const existing = peersRef.current.get(peerKey);
+    if (existing) return existing;
+    const iceServers = await getIceServers();
     if (current.current?._id !== id) throw new Error("Call has ended");
-    const connection = new RTCPeerConnection({ iceServers });
-    pc.current = connection;
+    const conn = new RTCPeerConnection({ iceServers });
+    peersRef.current.set(peerKey, conn);
+    peerStatesRef.current.set(peerKey, conn.connectionState);
     for (const track of local.current?.getTracks() || [])
-      connection.addTrack(track, local.current);
-    connection.ontrack = (event) => {
-      remote.current = event.streams[0] || new MediaStream([event.track]);
-      setRemoteStream(remote.current);
+      conn.addTrack(track, local.current);
+    conn.ontrack = (event) => {
+      remoteStreamsRef.current.set(
+        peerKey,
+        event.streams[0] || new MediaStream([event.track]),
+      );
+      syncRemoteStreamsState();
     };
-    connection.onicecandidate = (event) => {
-      if (event.candidate)
-        emit("call:ice", { id, signal: event.candidate.toJSON() }).catch(
-          showError,
-        );
+    conn.onicecandidate = (event) => {
+      if (event.candidate) {
+        emit("call:ice", {
+          id,
+          ...(peerKey !== PRIMARY_PEER ? { target: peerKey } : {}),
+          signal: event.candidate.toJSON(),
+        }).catch(showError);
+      }
     };
-    connection.onconnectionstatechange = () => {
+    conn.onconnectionstatechange = () => {
       if (current.current?._id !== id) return;
-      setConnection(connection.connectionState);
+      peerStatesRef.current.set(peerKey, conn.connectionState);
+      syncAggregateConnectionState();
+      if (current.current?.group) {
+        if (
+          conn.connectionState === "failed" &&
+          document.visibilityState === "visible" &&
+          navigator.onLine &&
+          socket.connected
+        ) {
+          renegotiatePeer(current.current, false, peerKey).catch(() => {});
+        }
+        return;
+      }
       clearTimeout(disconnectTimer.current);
       if (
-        connection.connectionState === "disconnected" ||
-        connection.connectionState === "failed"
+        conn.connectionState === "disconnected" ||
+        conn.connectionState === "failed"
       ) {
         if (
-          connection.connectionState === "failed" &&
+          conn.connectionState === "failed" &&
           document.visibilityState === "visible" &&
           navigator.onLine &&
           socket.connected &&
@@ -364,13 +681,15 @@ export function CallsProvider({ children }) {
         }, 60000);
       }
     };
-    return connection;
+    return conn;
   }
-  async function flush(connection) {
-    for (const candidate of candidates.current)
-      await connection.addIceCandidate(candidate);
-    candidates.current = [];
+
+  async function flush(conn, peerKey = primaryPeerId()) {
+    const queued = candidatesRef.current.get(peerKey) || [];
+    for (const candidate of queued) await conn.addIceCandidate(candidate);
+    candidatesRef.current.set(peerKey, []);
   }
+
   async function ensureLiveMedia(type, expectedId) {
     const cur = local.current;
     const hasAudio = cur
@@ -392,53 +711,74 @@ export function CallsProvider({ children }) {
     fresh
       .getVideoTracks()
       .forEach((track) => (track.enabled = cameraRef.current));
-    if (pc.current) {
-      for (const kind of ["audio", "video"]) {
-        const nextTrack = fresh.getTracks().find((track) => track.kind === kind);
-        const sender = pc.current
-          .getSenders()
-          .find((item) => item.track?.kind === kind);
-        if (nextTrack && sender) await sender.replaceTrack(nextTrack);
-      }
+    for (const kind of ["audio", "video"]) {
+      const nextTrack = fresh.getTracks().find((track) => track.kind === kind);
+      if (nextTrack) await replaceSenderTracks(kind, nextTrack);
     }
     local.current?.getTracks().forEach((track) => track.stop());
     setLocalMedia(fresh);
   }
-  async function renegotiatePeer(row, preserveHealthy = true) {
+
+  async function sendOfferToPeer(id, peerKey) {
+    closePeer(peerKey);
+    const conn = await peer(id, peerKey);
+    if (current.current?._id !== id) return;
+    const offer = await conn.createOffer();
+    await conn.setLocalDescription(offer);
+    await emit("call:offer", {
+      id,
+      ...(peerKey !== PRIMARY_PEER ? { target: peerKey } : {}),
+      signal: { type: offer.type, sdp: offer.sdp },
+    });
+  }
+
+  async function renegotiatePeer(row, preserveHealthy = true, onlyPeer = null) {
     if (!row || row.status !== "answered" || row.otherDevice) return;
-    if (
-      preserveHealthy &&
-      pc.current &&
-      ["connected", "connecting"].includes(pc.current.connectionState)
-    ) {
-      return;
-    }
+    const selfId = userRef.current?._id;
+    const targets = onlyPeer
+      ? [onlyPeer]
+      : row.group
+        ? (row.joined || []).filter((pid) => String(pid) !== String(selfId))
+        : [primaryPeerId(row)];
+
+    const unhealthy = targets.filter((key) => {
+      const conn = peersRef.current.get(key);
+      return (
+        !preserveHealthy ||
+        !conn ||
+        !["connected", "connecting"].includes(conn.connectionState)
+      );
+    });
+    if (!unhealthy.length) return;
     if (renegotiatingRef.current) return;
-    if (pc.current && Date.now() - lastRecoveryRef.current < 4000) return;
+    if (peersRef.current.size && Date.now() - lastRecoveryRef.current < 4000)
+      return;
     renegotiatingRef.current = true;
     lastRecoveryRef.current = Date.now();
     try {
       if (!(await ensureSocket())) return;
       if (current.current?._id !== row._id) return;
-      resetPeer();
-      const conn = await peer(row._id);
-      if (current.current?._id !== row._id) return;
-      if (row.direction === "outgoing") {
-        const offer = await conn.createOffer();
-        await conn.setLocalDescription(offer);
-        await emit("call:offer", {
-          id: row._id,
-          signal: { type: offer.type, sdp: offer.sdp },
-        });
+      if (row.group) {
+        for (const targetKey of unhealthy) {
+          await sendOfferToPeer(row._id, targetKey);
+        }
+      } else if (row.direction === "outgoing" || String(row.caller) === String(selfId)) {
+        await sendOfferToPeer(row._id, unhealthy[0]);
       } else {
+        closePeer(unhealthy[0]);
+        await peer(row._id, unhealthy[0]);
         await emit("call:rejoin", { id: row._id });
       }
     } finally {
       renegotiatingRef.current = false;
     }
   }
+
   async function start(conversation, type, person) {
-    if (current.current) { showError(new Error("You're already on a call.")); return; }
+    if (current.current) {
+      showError(new Error("You're already on a call."));
+      return;
+    }
     if (busy.current) return;
     unlockCallAudio().then(setAudioReady).catch(() => {});
     busy.current = true;
@@ -446,18 +786,25 @@ export function CallsProvider({ children }) {
     try {
       if (!(await ensureSocket())) {
         playCallTone("unavailable", preferences);
-        showError(new Error("You're not connected. Try again when you're online."));
+        showError(
+          new Error("You're not connected. Try again when you're online."),
+        );
         return;
       }
       const value = await media(type);
-      if (current.current) { value.getTracks().forEach(track => track.stop()); return; }
+      if (current.current) {
+        value.getTracks().forEach((track) => track.stop());
+        return;
+      }
       setLocalMedia(value);
       const row = await emit("call:start", { conversation, type }).catch(
         async (err) => {
           if (
-            !["Session expired", "Unauthorized", "Connection unavailable"].includes(
-              err?.message,
-            )
+            ![
+              "Session expired",
+              "Unauthorized",
+              "Connection unavailable",
+            ].includes(err?.message)
           )
             throw err;
           await refresh().catch(() => {});
@@ -465,9 +812,17 @@ export function CallsProvider({ children }) {
           return emit("call:start", { conversation, type });
         },
       );
-      const reachable = earlyAvailability.current?.id === row._id ? earlyAvailability.current.reachable : row.recipientReachable;
+      const reachable =
+        earlyAvailability.current?.id === row._id
+          ? earlyAvailability.current.reachable
+          : row.recipientReachable;
       setMinimized(false);
-      update({ ...row, peer: person, direction: "outgoing", recipientReachable: reachable });
+      update({
+        ...row,
+        peer: person,
+        direction: "outgoing",
+        recipientReachable: reachable,
+      });
     } catch (err) {
       cleanup();
       showError(err);
@@ -476,6 +831,7 @@ export function CallsProvider({ children }) {
       setWorking(false);
     }
   }
+
   async function accept() {
     const row = current.current;
     if (!row || row.status !== "ringing" || busy.current) return;
@@ -486,12 +842,28 @@ export function CallsProvider({ children }) {
       if (!(await ensureSocket()))
         throw new Error("You're not connected. Try again when you're online.");
       const value = await media(row.type);
-      if (current.current?._id !== row._id) { value.getTracks().forEach(track => track.stop()); return; }
+      if (current.current?._id !== row._id) {
+        value.getTracks().forEach((track) => track.stop());
+        return;
+      }
       setLocalMedia(value);
-      await peer(row._id);
+      if (!row.group) {
+        await peer(row._id, primaryPeerId(row));
+      }
       if (current.current?._id !== row._id) return;
       const accepted = await emit("call:accept", { id: row._id });
-      if (current.current?._id === row._id) update({ ...current.current, ...accepted });
+      if (current.current?._id === row._id) {
+        const merged = { ...current.current, ...accepted };
+        update(merged);
+        if (merged.group) {
+          const selfId = userRef.current?._id;
+          for (const targetId of merged.joined || []) {
+            if (String(targetId) !== String(selfId)) {
+              await sendOfferToPeer(merged._id, String(targetId));
+            }
+          }
+        }
+      }
     } catch (err) {
       if (current.current?._id === row._id) {
         showError(err);
@@ -503,12 +875,79 @@ export function CallsProvider({ children }) {
       setWorking(false);
     }
   }
+
   async function end(reject = false) {
     const row = current.current;
     if (!row) return;
     cleanup();
     await signalEnd(row._id, reject);
   }
+
+  async function inviteContact(personId) {
+    const row = current.current;
+    if (!row || invitingId) return;
+    setInvitingId(personId);
+    try {
+      const updated = await emit("call:invite", { id: row._id, user: personId });
+      if (current.current?._id === row._id) {
+        update({ ...current.current, ...updated });
+      }
+      store.dispatch(toast("Call invitation sent"));
+    } catch (err) {
+      showError(err);
+    } finally {
+      setInvitingId("");
+    }
+  }
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const action = params.get("callAction");
+    const callId = params.get("callId");
+    if (action && callId) {
+      pendingCallActionRef.current = { action, callId };
+    }
+  }, [location.search]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onSwMessage = (event) => {
+      if (event.data?.type === "CALL_NOTIFICATION_ACTION") {
+        pendingCallActionRef.current = {
+          action: event.data.action,
+          callId: event.data.callId,
+        };
+        const active = current.current;
+        if (
+          active &&
+          active._id === event.data.callId &&
+          active.status === "ringing"
+        ) {
+          pendingCallActionRef.current = null;
+          if (event.data.action === "answer") accept();
+          else if (event.data.action === "decline") end(true);
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () =>
+      navigator.serviceWorker.removeEventListener("message", onSwMessage);
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingCallActionRef.current;
+    if (
+      !pending ||
+      !call ||
+      call._id !== pending.callId ||
+      call.status !== "ringing"
+    )
+      return;
+    pendingCallActionRef.current = null;
+    if (pending.action === "answer") accept();
+    else if (pending.action === "decline") end(true);
+  }, [call?._id, call?.status]);
+
   useEffect(() => {
     if (!user) return;
     let staleTimer;
@@ -529,18 +968,6 @@ export function CallsProvider({ children }) {
       if (!current.current) {
         setMinimized(true);
         update({ ...row, direction: "incoming" });
-        if (document.hidden && !hasActivePushSubscription()) {
-          showLocalNotification(
-            `Incoming ${row.type} call from ${row.peer?.name || "Your contact"}`,
-            {
-              body: "Tap to answer",
-              tag: "kit-call",
-              renotify: true,
-              requireInteraction: true,
-              data: { link: `/app/chats/${row.conversation}` },
-            },
-          );
-        }
       }
       if (current.current?._id === row._id && !current.current.otherDevice)
         emit("call:alerting", { id: row._id }).catch(() => {});
@@ -561,86 +988,102 @@ export function CallsProvider({ children }) {
     };
     const otherDevice = (row) => {
       clearStale();
+      clearCallNotifications();
       answerPlayed.current = row._id;
-      resetPeer();
+      resetPeers();
       local.current?.getTracks().forEach((track) => track.stop());
       local.current = null;
       setStream(null);
       setMinimized(true);
       update({ ...row, direction: "incoming", otherDevice: true });
     };
-    const rejoin = async ({ id }) => {
+    const rejoin = async ({ id, from }) => {
       const active = current.current;
-      if (!active || active._id !== id || active.direction !== "outgoing")
-        return;
+      if (!active || active._id !== id) return;
+      if (!active.group && active.direction !== "outgoing") return;
+      const peerKey = from || primaryPeerId(active);
       try {
-        resetPeer();
-        const conn = await peer(id);
-        const offer = await conn.createOffer();
-        await conn.setLocalDescription(offer);
-        await emit("call:offer", {
-          id,
-          signal: { type: offer.type, sdp: offer.sdp },
-        });
+        await sendOfferToPeer(id, peerKey);
       } catch (err) {
         showError(err);
       }
     };
     const availability = (row) => {
-      if (current.current?._id === row.id && current.current.status === "ringing") update({ ...current.current, recipientReachable: row.reachable });
+      if (current.current?._id === row.id && current.current.status === "ringing")
+        update({ ...current.current, recipientReachable: row.reachable });
       else if (!current.current) earlyAvailability.current = row;
     };
     const accepted = async (row) => {
       const active = current.current;
       if (!active || active._id !== row._id) return;
-      update({ ...active, ...row });
-      if (active.direction === "outgoing")
+      const merged = { ...active, ...row };
+      update(merged);
+      if (!merged.group && active.direction === "outgoing") {
         try {
-          const connection = await peer(row._id);
-          const offer = await connection.createOffer();
-          await connection.setLocalDescription(offer);
-          await emit("call:offer", {
-            id: row._id,
-            signal: { type: offer.type, sdp: offer.sdp },
-          });
+          await sendOfferToPeer(row._id, primaryPeerId(merged));
         } catch (err) {
-          if (current.current?._id === row._id) { showError(err); end(); }
+          if (current.current?._id === row._id) {
+            showError(err);
+            end();
+          }
         }
+      }
     };
-    const offer = async ({ id, signal }) => {
+    const participantsChanged = (row) => {
+      const active = current.current;
+      if (!active || active._id !== row._id) return;
+      update({ ...active, ...row });
+    };
+    const participantLeft = (row) => {
+      const active = current.current;
+      if (!active || active._id !== row._id) return;
+      if (row.user) closePeer(String(row.user));
+      update({ ...active, ...row });
+    };
+    const offer = async ({ id, from, signal }) => {
       if (current.current?._id !== id || current.current.otherDevice) return;
+      const peerKey = from || primaryPeerId();
       try {
-        if (pc.current) resetPeer();
-        const connection = await peer(id);
-        await connection.setRemoteDescription(signal);
-        await flush(connection);
-        const answer = await connection.createAnswer();
-        await connection.setLocalDescription(answer);
+        if (peersRef.current.has(peerKey)) closePeer(peerKey);
+        const conn = await peer(id, peerKey);
+        await conn.setRemoteDescription(signal);
+        await flush(conn, peerKey);
+        const answer = await conn.createAnswer();
+        await conn.setLocalDescription(answer);
         await emit("call:answer", {
           id,
+          ...(peerKey !== PRIMARY_PEER ? { target: peerKey } : {}),
           signal: { type: answer.type, sdp: answer.sdp },
         });
       } catch (err) {
         showError(err);
-        end();
+        if (!current.current?.group) end();
       }
     };
-    const answer = async ({ id, signal }) => {
+    const answer = async ({ id, from, signal }) => {
       if (current.current?._id !== id || current.current.otherDevice) return;
+      const peerKey = from || primaryPeerId();
       try {
-        await pc.current.setRemoteDescription(signal);
-        await flush(pc.current);
+        const conn = peersRef.current.get(peerKey);
+        if (!conn) return;
+        await conn.setRemoteDescription(signal);
+        await flush(conn, peerKey);
       } catch (err) {
         showError(err);
-        end();
+        if (!current.current?.group) end();
       }
     };
-    const ice = async ({ id, signal }) => {
+    const ice = async ({ id, from, signal }) => {
       if (current.current?._id !== id || current.current.otherDevice) return;
+      const peerKey = from || primaryPeerId();
       try {
-        if (pc.current?.remoteDescription)
-          await pc.current.addIceCandidate(signal);
-        else candidates.current.push(signal);
+        const conn = peersRef.current.get(peerKey);
+        if (conn?.remoteDescription) await conn.addIceCandidate(signal);
+        else {
+          const queue = candidatesRef.current.get(peerKey) || [];
+          queue.push(signal);
+          candidatesRef.current.set(peerKey, queue);
+        }
       } catch (err) {
         showError(err);
       }
@@ -658,6 +1101,9 @@ export function CallsProvider({ children }) {
       "call:rejoin": rejoin,
       "call:availability": availability,
       "call:accepted": accepted,
+      "call:participants": participantsChanged,
+      "call:participant-joined": participantsChanged,
+      "call:participant-left": participantLeft,
       "call:offer": offer,
       "call:answer": answer,
       "call:ice": ice,
@@ -672,8 +1118,11 @@ export function CallsProvider({ children }) {
       cleanup(false);
     };
   }, [user?._id]);
+
   useEffect(() => {
-    const unlock = () => { if (user) unlockCallAudio().then(setAudioReady).catch(() => {}); };
+    const unlock = () => {
+      if (user) unlockCallAudio().then(setAudioReady).catch(() => {});
+    };
     const updateOnline = () => setOnline(navigator.onLine);
     const updateSignaling = () => setSignalingOnline(socket.connected);
     document.addEventListener("pointerdown", unlock);
@@ -691,36 +1140,146 @@ export function CallsProvider({ children }) {
       socket.off("disconnect", updateSignaling);
     };
   }, [user?._id]);
+
+  // Refresh audio output / Bluetooth devices whenever call is active or devices change.
+  useEffect(() => {
+    if (!call || call.otherDevice) return;
+    refreshAudioDevices();
+    const onDeviceChange = () => refreshAudioDevices();
+    navigator.mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
+    return () =>
+      navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
+  }, [call?._id, call?.status, call?.otherDevice]);
+
+  // Load accepted connections when opening the Add Member sheet.
+  useEffect(() => {
+    if (!inviteOpen) return;
+    request("get", "/users/connections")
+      .then((rows) => setConnections(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
+  }, [inviteOpen]);
+
   const canSignal = online && signalingOnline;
-  const ringingTone = call?.otherDevice ? null : call?.status === "ringing" ? !canSignal ? "unavailable" : call.direction === "incoming" ? "incoming" : call.recipientReachable !== false ? "ringback" : "unavailable" : null;
-  const connectionLost = !call?.otherDevice && call?.status === "answered" && (!online || ["disconnected", "failed"].includes(connection));
+  const ringingTone = call?.otherDevice
+    ? null
+    : call?.status === "ringing"
+      ? !canSignal
+        ? "unavailable"
+        : call.direction === "incoming"
+          ? "incoming"
+          : call.recipientReachable !== false
+            ? "ringback"
+            : "unavailable"
+      : null;
+  const connectionLost =
+    !call?.otherDevice &&
+    call?.status === "answered" &&
+    (!online || ["disconnected", "failed"].includes(connection));
+
   useEffect(() => {
     const tone = ringingTone || (connectionLost ? "unavailable" : null);
     if (!tone) return;
     return playCallTone(tone, preferencesRef.current, Boolean(ringingTone));
-  }, [ringingTone, connectionLost, call?._id, preferences.ringtone, preferences.ringtoneVolume, preferences.callTones]);
+  }, [
+    ringingTone,
+    connectionLost,
+    call?._id,
+    preferences.ringtone,
+    preferences.ringtoneVolume,
+    preferences.callTones,
+  ]);
+
+  // Continuous 40-second local notification ring fallback when push isn't active and app is backgrounded.
   useEffect(() => {
-    if (call?.otherDevice || call?.status !== "answered" || answerPlayed.current === call._id) return;
+    if (
+      !call ||
+      call.otherDevice ||
+      call.status !== "ringing" ||
+      call.direction !== "incoming"
+    ) {
+      clearCallNotifications();
+      return;
+    }
+    const pulseLocal = () => {
+      if (!document.hidden || hasActivePushSubscription()) return;
+      showLocalNotification(
+        `Incoming ${call.type} call from ${call.peer?.name || call.conversationName || "Your contact"}`,
+        {
+          body: "Incoming call… Tap to answer",
+          tag: `kit-call-${call._id}`,
+          renotify: true,
+          requireInteraction: true,
+          vibrate: [500, 250, 500, 250, 500],
+          data: { link: `/app/chats/${call.conversation}`, callId: call._id },
+        },
+      );
+    };
+    pulseLocal();
+    const timer = setInterval(pulseLocal, 7000);
+    return () => clearInterval(timer);
+  }, [call?._id, call?.status, call?.direction, call?.otherDevice]);
+
+  useEffect(() => {
+    if (
+      call?.otherDevice ||
+      call?.status !== "answered" ||
+      answerPlayed.current === call._id
+    )
+      return;
     answerPlayed.current = call._id;
     return playCallTone("connected", preferencesRef.current);
   }, [call?._id, call?.status, call?.otherDevice]);
+
   useEffect(() => {
     if (call?.status !== "ringing") return;
-    const remaining = Math.max(5000, Math.min(40000, 40000 - (Date.now() - new Date(call.createdAt))));
-    const timeout = setTimeout(() => { if (current.current?._id === call._id && current.current.status === "ringing") cleanup(); }, remaining);
+    const remaining = Math.max(
+      5000,
+      Math.min(RING_MS, RING_MS - (Date.now() - new Date(call.createdAt))),
+    );
+    const timeout = setTimeout(() => {
+      if (
+        current.current?._id === call._id &&
+        current.current.status === "ringing"
+      )
+        cleanup();
+    }, remaining);
     return () => clearTimeout(timeout);
   }, [call?._id, call?.status]);
+
   useEffect(() => {
-    if (localVideo.current) localVideo.current.srcObject = stream;
-  }, [stream, call?.status, minimized]);
+    if (localVideo.current) {
+      localVideo.current.srcObject = stream;
+      localVideo.current.play?.().catch(() => {});
+    }
+  }, [stream, call?.status, minimized, call?.group]);
+
+  const singlePeerKey = primaryPeerId(call);
+  const remoteEntries = Object.entries(remoteStreams);
+  const primaryRemoteStream =
+    remoteStreams[singlePeerKey] || remoteEntries[0]?.[1] || null;
+  const conferenceGrid = Boolean(
+    call?.group && remoteEntries.length > 0 && (remoteEntries.length > 1 || (call?.participants?.length || 0) > 2),
+  );
+
   useEffect(() => {
     const el = remoteVideo.current;
     if (!el) return;
-    el.srcObject = remoteStream;
+    el.srcObject = primaryRemoteStream;
+    if ("autoPictureInPicture" in el) el.autoPictureInPicture = true;
+    if (primaryRemoteStream) {
+      el.play?.().catch(() => {});
+      if (
+        selectedOutputRef.current &&
+        typeof el.setSinkId === "function"
+      ) {
+        el.setSinkId(selectedOutputRef.current).catch(() => {});
+      }
+    }
     const keepPlaying = () => el.play?.().catch(() => {});
     el.addEventListener("leavepictureinpicture", keepPlaying);
     return () => el.removeEventListener("leavepictureinpicture", keepPlaying);
-  }, [remoteStream, call?.status, minimized]);
+  }, [primaryRemoteStream, call?.status, minimized, conferenceGrid]);
+
   useEffect(() => {
     if (!call || call.otherDevice || call.status !== "answered") {
       clearMediaSession();
@@ -731,9 +1290,13 @@ export function CallsProvider({ children }) {
     if ("mediaSession" in navigator) {
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
-          title: call.peer?.name || "Your contact",
+          title: call.group
+            ? call.conversationName || "Group call"
+            : call.peer?.name || "Your contact",
           artist: `Keep in Touch · ${call.type === "video" ? "Video call" : "Voice call"}`,
-          artwork: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+          artwork: [
+            { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+          ],
         });
         navigator.mediaSession.playbackState = "playing";
       } catch {}
@@ -744,10 +1307,17 @@ export function CallsProvider({ children }) {
       };
       bindAction("hangup", () => end(false));
       bindAction("togglemicrophone", () => toggleMute());
-      bindAction("togglecamera", call.type === "video" ? () => toggleCamera() : null);
+      bindAction(
+        "togglecamera",
+        call.type === "video" ? () => toggleCamera() : null,
+      );
       bindAction(
         "enterpictureinpicture",
-        call.type === "video" ? () => { enterSystemPip(); } : null,
+        call.type === "video"
+          ? () => {
+              enterSystemPip();
+            }
+          : null,
       );
     }
     const handleBackgroundTransition = () => {
@@ -761,26 +1331,39 @@ export function CallsProvider({ children }) {
       requestWakeLock();
       exitSystemPip();
       remoteVideo.current?.play?.().catch(() => {});
-      ensureSocket()
+      ensureLiveMedia(active.type, active._id)
+        .then(() => ensureSocket())
         .then((connected) =>
-          connected ? ensureLiveMedia(active.type, active._id) : null,
+          connected ? renegotiatePeer(current.current, true) : null,
         )
-        .then(() => renegotiatePeer(current.current, true))
         .catch(() => {});
     };
     document.addEventListener("visibilitychange", handleBackgroundTransition);
     window.addEventListener("online", handleBackgroundTransition);
     return () => {
-      document.removeEventListener("visibilitychange", handleBackgroundTransition);
+      document.removeEventListener(
+        "visibilitychange",
+        handleBackgroundTransition,
+      );
       window.removeEventListener("online", handleBackgroundTransition);
       clearMediaSession();
       releaseWakeLock();
     };
-  }, [call?._id, call?.status, call?.type, call?.otherDevice, call?.peer?.name]);
+  }, [
+    call?._id,
+    call?.status,
+    call?.type,
+    call?.otherDevice,
+    call?.group,
+    call?.conversationName,
+    call?.peer?.name,
+  ]);
+
   useEffect(() => {
     document.body.classList.toggle("has-call-bar", Boolean(call && minimized));
     return () => document.body.classList.remove("has-call-bar");
   }, [call?._id, minimized]);
+
   useEffect(() => {
     if (call?.status !== "answered") return;
     const tick = () =>
@@ -794,6 +1377,7 @@ export function CallsProvider({ children }) {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [call?.status, call?.answeredAt]);
+
   async function switchCamera() {
     const streamNow = local.current;
     if (!streamNow || switchingCamera.current) return;
@@ -803,9 +1387,6 @@ export function CallsProvider({ children }) {
     const oldTrack = streamNow.getVideoTracks()[0];
     const previousDeviceId = oldTrack?.getSettings?.().deviceId;
     const wasEnabled = oldTrack ? oldTrack.enabled : camera;
-    const videoSender = pc.current
-      ?.getSenders()
-      .find((sender) => sender.track?.kind === "video" || sender.track === oldTrack);
 
     try {
       const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
@@ -829,8 +1410,6 @@ export function CallsProvider({ children }) {
         }
       }
 
-      // Stop the active video track first because mobile/single-ISP hardware rejects opening
-      // a second camera stream with NotReadableError ("Could not start video source").
       if (oldTrack) {
         streamNow.removeTrack(oldTrack);
         oldTrack.stop();
@@ -839,7 +1418,10 @@ export function CallsProvider({ children }) {
       }
 
       const attempts = [
-        { constraint: { facingMode: { exact: targetFacing } }, facing: targetFacing },
+        {
+          constraint: { facingMode: { exact: targetFacing } },
+          facing: targetFacing,
+        },
         ...otherDevices.map((device) => ({
           constraint: { deviceId: { exact: device.deviceId } },
           facing: null,
@@ -851,7 +1433,9 @@ export function CallsProvider({ children }) {
       let lastError = null;
       for (const attempt of attempts) {
         try {
-          const candidateStream = await acquireMedia({ video: attempt.constraint });
+          const candidateStream = await acquireMedia({
+            video: attempt.constraint,
+          });
           const candidateId = candidateStream
             .getVideoTracks()[0]
             ?.getSettings?.().deviceId;
@@ -887,7 +1471,7 @@ export function CallsProvider({ children }) {
         facingModeRef.current = usedFacing;
       }
 
-      if (videoSender) await videoSender.replaceTrack(next);
+      await replaceSenderTracks("video", next);
       streamNow.addTrack(next);
       setStream(new MediaStream(streamNow.getTracks()));
     } catch (err) {
@@ -906,7 +1490,7 @@ export function CallsProvider({ children }) {
           const restoredTrack = fallback?.getVideoTracks()[0];
           if (restoredTrack && local.current === streamNow && current.current) {
             restoredTrack.enabled = wasEnabled;
-            await videoSender?.replaceTrack(restoredTrack);
+            await replaceSenderTracks("video", restoredTrack);
             streamNow.addTrack(restoredTrack);
             setStream(new MediaStream(streamNow.getTracks()));
           } else {
@@ -920,7 +1504,17 @@ export function CallsProvider({ children }) {
       setSwitching(false);
     }
   }
+
   const clock = `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
+  const activeCount = new Set([
+    ...(call?.joined || []),
+    ...(call?.ringing || []),
+  ]).size;
+  const callTitle = call?.group
+    ? call.conversationName ||
+      `Conference call (${Math.max(2, activeCount)} people)`
+    : call?.peer?.name || "Your contact";
+
   const statusText = call?.otherDevice
     ? `Accepted on another device · Ongoing · ${clock}`
     : call?.status === "answered"
@@ -928,10 +1522,11 @@ export function CallsProvider({ children }) {
       : !canSignal
         ? "Waiting for connection…"
         : call?.direction === "incoming"
-          ? `Incoming ${call.type} call`
+          ? `Incoming ${call.group ? "group " : ""}${call.type} call`
           : call?.recipientReachable !== false
             ? "Ringing…"
             : "Waiting for contact to connect…";
+
   useEffect(() => {
     const onResize = () => {
       setDockPos((prev) => {
@@ -948,6 +1543,7 @@ export function CallsProvider({ children }) {
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
   function startDockDrag(event) {
     if (!minimized || event.button > 0) return;
     if (event.target.closest("button, a, input, select")) return;
@@ -963,10 +1559,19 @@ export function CallsProvider({ children }) {
     const onMove = (moveEvent) => {
       if (!dragRef.current) return;
       const maxX = Math.max(8, window.innerWidth - dragRef.current.width - 8);
-      const maxY = Math.max(54, window.innerHeight - dragRef.current.height - 8);
+      const maxY = Math.max(
+        54,
+        window.innerHeight - dragRef.current.height - 8,
+      );
       setDockPos({
-        x: Math.min(Math.max(8, moveEvent.clientX - dragRef.current.offsetX), maxX),
-        y: Math.min(Math.max(54, moveEvent.clientY - dragRef.current.offsetY), maxY),
+        x: Math.min(
+          Math.max(8, moveEvent.clientX - dragRef.current.offsetX),
+          maxX,
+        ),
+        y: Math.min(
+          Math.max(54, moveEvent.clientY - dragRef.current.offsetY),
+          maxY,
+        ),
       });
     };
     const onUp = () => {
@@ -979,17 +1584,68 @@ export function CallsProvider({ children }) {
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
   }
+
   function backToChats() {
     setMinimized(true);
-    if (!location.pathname.startsWith("/app/chats/")) navigate(`/app/chats/${call.conversation}`);
+    if (
+      call?.conversation &&
+      location.pathname !== `/app/chats/${call.conversation}`
+    ) {
+      navigate(`/app/chats/${call.conversation}`);
+    }
   }
+
+  const activeOutputObj = audioOutputs.find(
+    (d) => d.deviceId === selectedOutput,
+  );
+  const currentOutputKind = classifyAudioLabel(activeOutputObj?.label || "");
+  const isSingleLiveVideo = Boolean(
+    call && !call.otherDevice && call.type === "video" && call.status === "answered" && !conferenceGrid,
+  );
+
+  // Build conference participant list (joined + ringing, excluding self)
+  const conferencePeers = (() => {
+    if (!call?.group) return [];
+    const selfId = String(user?._id || "");
+    const profilesById = new Map(
+      (call.participantProfiles || []).map((p) => [String(p._id), p]),
+    );
+    const activeIds = [
+      ...new Set([
+        ...(call.joined || []).map(String),
+        ...(call.ringing || []).map(String),
+      ]),
+    ].filter((pid) => pid && pid !== selfId);
+    const joinedSet = new Set((call.joined || []).map(String));
+    return activeIds.map((pid) => ({
+      id: pid,
+      person: profilesById.get(pid) || { _id: pid, name: "Participant" },
+      stream: remoteStreams[pid] || null,
+      statusLabel: joinedSet.has(pid) ? "" : "Ringing…",
+    }));
+  })();
+
+  const existingCallMemberIds = new Set([
+    ...(call?.joined || []).map(String),
+    ...(call?.ringing || []).map(String),
+  ]);
+  const filteredInvitees = connections
+    .filter((row) => row.state === "accepted")
+    .map((row) => row.user || row.peer)
+    .filter(Boolean)
+    .filter((person) =>
+      `${person.name} ${person.username || ""}`
+        .toLowerCase()
+        .includes(inviteSearch.trim().toLowerCase()),
+    );
+
   return (
-    <Context.Provider value={{ start }}>
+    <Context.Provider value={{ call, start, end, minimized, setMinimized }}>
       {call && minimized && (
         <div
-          className={`call-top-bar ${call.status === "answered" ? "is-live" : ""}`}
+          className="call-top-bar"
           role="region"
-          aria-label="Ongoing call"
+          aria-label="Active call bar"
         >
           <button
             type="button"
@@ -999,7 +1655,7 @@ export function CallsProvider({ children }) {
           >
             <span className="call-top-dot" aria-hidden="true" />
             <Phone size={15} />
-            <strong>{call.peer?.name || "Your contact"}</strong>
+            <strong>{callTitle}</strong>
             <span>
               {call.type === "video" ? "Video call" : "Voice call"} ·{" "}
               {statusText}
@@ -1089,7 +1745,10 @@ export function CallsProvider({ children }) {
                   type="button"
                   className="call-top-btn decline"
                   onClick={() =>
-                    end(call.status === "ringing" && call.direction === "incoming")
+                    end(
+                      call.status === "ringing" &&
+                        call.direction === "incoming",
+                    )
                   }
                   aria-label="End or reject call"
                 >
@@ -1098,152 +1757,421 @@ export function CallsProvider({ children }) {
               </>
             )}
           </div>
-          {!call.otherDevice && !(call.type === "video" && call.status === "answered") && (
-            <audio ref={remoteVideo} autoPlay />
-          )}
         </div>
       )}
       {children}
-      {call && (!minimized || (!call.otherDevice && call.type === "video" && call.status === "answered")) && (
-        <div
-          ref={dockRef}
-          onPointerDown={startDockDrag}
-          style={
-            minimized && dockPos
-              ? {
-                  left: `${dockPos.x}px`,
-                  top: `${dockPos.y}px`,
-                  right: "auto",
-                  bottom: "auto",
-                }
-              : undefined
-          }
-          className={`call-screen ${minimized ? "call-dock" : ""}`}
-          role={minimized ? "region" : "dialog"}
-          aria-label={minimized ? "Minimized video call" : "Call"}
-        >
-          <div className="call-header">
-            <div className="call-heading"><strong>{minimized ? call.peer?.name || "Your contact" : `Keep in Touch · ${call.type} call`}</strong><span role="status">{statusText}</span></div>
-            <button className="call-minimize" type="button" onClick={minimized ? () => setMinimized(false) : backToChats} aria-label={minimized ? "Open call" : "Minimize call and return to chats"} title={minimized ? "Open call" : "Back to chats"}>{minimized ? <Maximize2 size={20}/> : <MessageCircle size={20}/>}<span>{minimized ? "Open call" : "Back to chats"}</span></button>
-          </div>
-          {!call.otherDevice && call.type === "video" && call.status === "answered" ? (
-            <div className="video-frame">
-              <video ref={remoteVideo} autoPlay playsInline />
-              <video
-                ref={localVideo}
-                className="local-video"
-                muted
-                autoPlay
-                playsInline
-              />
-            </div>
-          ) : (
-            <div className="call-person">
-              <Avatar person={call.peer} size={112} />
-              <h2>{call.peer?.name || "Your contact"}</h2>
-              <p>
-                {statusText}
-              </p>
-              {!call.otherDevice && <audio ref={remoteVideo} autoPlay />}
-            </div>
-          )}
-          {!minimized && !call.otherDevice && !audioReady && ringingTone && preferences.ringtoneVolume !== 0 && (ringingTone !== "incoming" ? preferences.callTones !== false : preferences.ringtone !== "silent") && <button type="button" className="btn btn-outline call-enable-sound" onClick={() => unlockCallAudio().then(setAudioReady).catch(showError)}><Volume2 size={17}/> Enable call sound</button>}
-          {!minimized && (call.otherDevice ? (
-            <div className="call-controls">
+      {call &&
+        (!minimized ||
+          (!call.otherDevice &&
+            call.type === "video" &&
+            call.status === "answered")) && (
+          <div
+            ref={dockRef}
+            onPointerDown={startDockDrag}
+            style={
+              minimized && dockPos
+                ? {
+                    left: `${dockPos.x}px`,
+                    top: `${dockPos.y}px`,
+                    right: "auto",
+                    bottom: "auto",
+                  }
+                : undefined
+            }
+            className={`call-screen ${minimized ? "call-dock" : ""}`}
+            role={minimized ? "region" : "dialog"}
+            aria-label={minimized ? "Minimized video call" : "Call"}
+          >
+            <div className="call-header">
+              <div className="call-heading">
+                <strong>
+                  {minimized
+                    ? callTitle
+                    : `Keep in Touch · ${call.group ? "Conference " : ""}${call.type} call`}
+                </strong>
+                <span role="status">{statusText}</span>
+              </div>
               <button
+                className="call-minimize"
                 type="button"
-                className="btn btn-outline"
-                onClick={() => cleanup()}
+                onClick={minimized ? () => setMinimized(false) : backToChats}
+                aria-label={
+                  minimized
+                    ? "Open call"
+                    : "Minimize call and return to chats"
+                }
+                title={minimized ? "Open call" : "Back to chats"}
               >
-                Dismiss
+                {minimized ? (
+                  <Maximize2 size={20} />
+                ) : (
+                  <MessageCircle size={20} />
+                )}
+                <span>{minimized ? "Open call" : "Back to chats"}</span>
               </button>
             </div>
-          ) : (
-            <div className="call-controls">
-            {call.status === "ringing" && call.direction === "incoming" ? (
-              <button
-                className="call-button accept"
-                onClick={accept}
-                aria-label="Accept call"
-                disabled={working || !online}
-              >
-                <Phone />
-              </button>
+
+            {!call.otherDevice &&
+            call.type === "video" &&
+            call.status === "answered" ? (
+              conferenceGrid ? (
+                <div className="video-frame conference-frame">
+                  <div className="conference-grid">
+                    {conferencePeers.map((item) => (
+                      <ConferenceTile
+                        key={item.id}
+                        stream={item.stream}
+                        person={item.person}
+                        videoCall
+                        statusLabel={item.statusLabel}
+                        sinkId={selectedOutput}
+                        attachMedia={(el) => {
+                          if (el) remoteTileElsRef.current.set(item.id, el);
+                          else remoteTileElsRef.current.delete(item.id);
+                        }}
+                      />
+                    ))}
+                  </div>
+                  <video
+                    ref={localVideo}
+                    className="local-video"
+                    muted
+                    autoPlay
+                    playsInline
+                  />
+                </div>
+              ) : (
+                <div className="video-frame">
+                  <video ref={remoteVideo} autoPlay playsInline />
+                  <video
+                    ref={localVideo}
+                    className="local-video"
+                    muted
+                    autoPlay
+                    playsInline
+                  />
+                </div>
+              )
+            ) : call.group &&
+              call.status === "answered" &&
+              conferencePeers.length > 0 &&
+              !call.otherDevice ? (
+              <div className="conference-voice-stage">
+                <div className="conference-grid voice">
+                  {conferencePeers.map((item) => (
+                    <ConferenceTile
+                      key={item.id}
+                      stream={item.stream}
+                      person={item.person}
+                      videoCall={false}
+                      statusLabel={item.statusLabel}
+                      sinkId={selectedOutput}
+                      attachMedia={(el) => {
+                        if (el) remoteTileElsRef.current.set(item.id, el);
+                        else remoteTileElsRef.current.delete(item.id);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
             ) : (
-              <>
-                <button
-                  className="call-button"
-                  onClick={toggleMute}
-                  aria-label={muted ? "Unmute" : "Mute"}
-                >
-                  {muted ? <MicOff /> : <Mic />}
-                </button>
-                {call.type === "video" && (
-                  <>
-                    <button
-                      className="call-button"
-                      onClick={toggleCamera}
-                      aria-label="Toggle camera"
-                    >
-                      {camera ? <Camera /> : <CameraOff />}
-                    </button>
-                    {!minimized && <><button
-                      className="call-button"
-                      onClick={switchCamera}
-                      disabled={switching}
-                      aria-label="Switch camera"
-                    >
-                      <SwitchCamera />
-                    </button>
-                    <button
-                      className="call-button"
-                      onClick={() =>
-                        remoteVideo.current
-                          ?.requestFullscreen?.()
-                          .catch(showError)
-                      }
-                      aria-label="Fullscreen"
-                    >
-                      <Maximize />
-                    </button>
-                    {(document.pictureInPictureEnabled ||
-                      typeof HTMLVideoElement?.prototype
-                        ?.webkitSetPresentationMode === "function") && (
-                      <button
-                        className="call-button"
-                        aria-label="Picture in picture"
-                        onClick={() =>
-                          enterSystemPip().then((ok) => {
-                            if (!ok)
-                              showError(
-                                new Error(
-                                  "Picture-in-picture is unavailable on this browser.",
-                                ),
-                              );
-                          })
-                        }
-                      >
-                        <PictureInPicture2 />
-                      </button>
-                    )}
-                    </>}
-                  </>
-                )}
-              </>
+              <div className="call-person">
+                <Avatar person={call.peer || { name: callTitle }} size={112} />
+                <h2>{callTitle}</h2>
+                <p>{statusText}</p>
+              </div>
             )}
-            <button
-              className="call-button decline"
-              onClick={() =>
-                end(call.status === "ringing" && call.direction === "incoming")
-              }
-              aria-label="End or reject call"
-            >
-              <PhoneOff />
-            </button>
+
+            {/* Single unambiguous remote media <audio> for voice calls & ringing background keeps MediaSession reliable */}
+            {!call.otherDevice && !isSingleLiveVideo && !conferenceGrid && !call.group && (
+              <audio ref={remoteVideo} autoPlay />
+            )}
+
+            {!minimized &&
+              !call.otherDevice &&
+              !audioReady &&
+              ringingTone &&
+              preferences.ringtoneVolume !== 0 &&
+              (ringingTone !== "incoming"
+                ? preferences.callTones !== false
+                : preferences.ringtone !== "silent") && (
+                <button
+                  type="button"
+                  className="btn btn-outline call-enable-sound"
+                  onClick={() =>
+                    unlockCallAudio().then(setAudioReady).catch(showError)
+                  }
+                >
+                  <Volume2 size={17} /> Enable call sound
+                </button>
+              )}
+
+            {!minimized &&
+              (call.otherDevice ? (
+                <div className="call-controls">
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => cleanup()}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : (
+                <div className="call-controls-wrap">
+                  {audioMenuOpen && (
+                    <div className="call-popover" role="dialog" aria-label="Audio output and microphone">
+                      <div className="call-popover-head">
+                        <strong>Speaker & Bluetooth audio</strong>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => setAudioMenuOpen(false)}
+                          aria-label="Close audio options"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                      <div className="call-popover-section">
+                        <small>Output audio (Speaker / Earpiece / Bluetooth)</small>
+                        {audioOutputs.length ? (
+                          audioOutputs.map((device, idx) => {
+                            const kind = classifyAudioLabel(device.label);
+                            const active =
+                              device.deviceId === selectedOutput ||
+                              (selectedOutput === "default" &&
+                                device.deviceId === "default");
+                            return (
+                              <button
+                                key={device.deviceId || idx}
+                                type="button"
+                                className={`call-device-option ${active ? "active" : ""}`}
+                                onClick={() => applyAudioOutput(device.deviceId)}
+                              >
+                                <AudioDeviceIcon kind={kind} />
+                                <span>
+                                  {device.label ||
+                                    (kind === "bluetooth"
+                                      ? "Bluetooth audio"
+                                      : `Speaker ${idx + 1}`)}
+                                </span>
+                                {active && <Check size={15} />}
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <p className="call-device-hint">
+                            {sinkSupported
+                              ? "No alternate speakers detected yet. Pair Bluetooth or plug headphones to switch."
+                              : "This mobile browser manages speaker & Bluetooth output through your phone's audio controls."}
+                          </p>
+                        )}
+                        {selectOutputSupported && (
+                          <button
+                            type="button"
+                            className="btn btn-outline call-device-picker-btn"
+                            onClick={pickSystemAudioOutput}
+                          >
+                            <Bluetooth size={15} /> Choose Bluetooth / speaker
+                          </button>
+                        )}
+                      </div>
+                      {audioInputs.length > 1 && (
+                        <div className="call-popover-section">
+                          <small>Microphone (Phone / Bluetooth mic)</small>
+                          {audioInputs.map((device, idx) => {
+                            const kind = classifyAudioLabel(device.label);
+                            const active = device.deviceId === selectedInput;
+                            return (
+                              <button
+                                key={device.deviceId || idx}
+                                type="button"
+                                className={`call-device-option ${active ? "active" : ""}`}
+                                onClick={() => switchAudioInput(device.deviceId)}
+                              >
+                                <AudioDeviceIcon kind={kind} />
+                                <span>
+                                  {device.label || `Microphone ${idx + 1}`}
+                                </span>
+                                {active && <Check size={15} />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {inviteOpen && (
+                    <div className="call-popover call-invite-popover" role="dialog" aria-label="Add member to call">
+                      <div className="call-popover-head">
+                        <strong>Add people to call</strong>
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => setInviteOpen(false)}
+                          aria-label="Close invite list"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                      <input
+                        className="form-control call-invite-search"
+                        placeholder="Search contacts…"
+                        value={inviteSearch}
+                        onChange={(e) => setInviteSearch(e.target.value)}
+                      />
+                      <div className="call-invite-list">
+                        {filteredInvitees.length ? (
+                          filteredInvitees.map((person) => {
+                            const inCall = existingCallMemberIds.has(
+                              String(person._id),
+                            );
+                            return (
+                              <div key={person._id} className="call-invite-row">
+                                <Avatar person={person} size={34} />
+                                <div className="call-invite-meta">
+                                  <strong>{person.name}</strong>
+                                  {person.username && (
+                                    <small>@{person.username}</small>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  disabled={inCall || invitingId === person._id}
+                                  onClick={() => inviteContact(person._id)}
+                                >
+                                  {inCall
+                                    ? "In call"
+                                    : invitingId === person._id
+                                      ? "Inviting…"
+                                      : "Add"}
+                                </button>
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <p className="call-device-hint">
+                            No matching contacts found.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="call-controls">
+                    {call.status === "ringing" &&
+                    call.direction === "incoming" ? (
+                      <button
+                        className="call-button accept"
+                        onClick={accept}
+                        aria-label="Accept call"
+                        disabled={working || !online}
+                      >
+                        <Phone />
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          className="call-button"
+                          onClick={toggleMute}
+                          aria-label={muted ? "Unmute" : "Mute"}
+                        >
+                          {muted ? <MicOff /> : <Mic />}
+                        </button>
+                        <button
+                          className={`call-button ${audioMenuOpen ? "active" : ""}`}
+                          onClick={() => {
+                            refreshAudioDevices();
+                            setInviteOpen(false);
+                            setAudioMenuOpen((prev) => !prev);
+                          }}
+                          aria-label="Speaker and Bluetooth audio"
+                          title="Speaker / Audio / Bluetooth"
+                        >
+                          <AudioDeviceIcon kind={currentOutputKind} size={22} />
+                        </button>
+                        {call.type === "video" && (
+                          <>
+                            <button
+                              className="call-button"
+                              onClick={toggleCamera}
+                              aria-label="Toggle camera"
+                            >
+                              {camera ? <Camera /> : <CameraOff />}
+                            </button>
+                            <button
+                              className="call-button"
+                              onClick={switchCamera}
+                              disabled={switching}
+                              aria-label="Switch camera"
+                            >
+                              <SwitchCamera />
+                            </button>
+                            <button
+                              className="call-button"
+                              onClick={() =>
+                                remoteVideo.current
+                                  ?.requestFullscreen?.()
+                                  .catch(showError)
+                              }
+                              aria-label="Fullscreen"
+                            >
+                              <Maximize />
+                            </button>
+                            {(document.pictureInPictureEnabled ||
+                              typeof HTMLVideoElement?.prototype
+                                ?.webkitSetPresentationMode === "function") && (
+                              <button
+                                className="call-button"
+                                aria-label="Picture in picture"
+                                onClick={() =>
+                                  enterSystemPip().then((ok) => {
+                                    if (!ok)
+                                      showError(
+                                        new Error(
+                                          "Picture-in-picture is unavailable on this browser.",
+                                        ),
+                                      );
+                                  })
+                                }
+                              >
+                                <PictureInPicture2 />
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <button
+                          className={`call-button ${inviteOpen ? "active" : ""}`}
+                          onClick={() => {
+                            setAudioMenuOpen(false);
+                            setInviteOpen((prev) => !prev);
+                          }}
+                          aria-label="Add member to call"
+                          title="Add member"
+                        >
+                          <UserPlus />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      className="call-button decline"
+                      onClick={() =>
+                        end(
+                          call.status === "ringing" &&
+                            call.direction === "incoming",
+                        )
+                      }
+                      aria-label="End or reject call"
+                    >
+                      <PhoneOff />
+                    </button>
+                  </div>
+                </div>
+              ))}
           </div>
-          ))}
-        </div>
-      )}
+        )}
     </Context.Provider>
   );
 }

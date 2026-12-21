@@ -197,6 +197,9 @@ export const Call = model(
   {
     caller: id("User"),
     recipient: id("User"),
+    participants: [id("User")],
+    joined: [id("User")],
+    group: { type: Boolean, default: false },
     conversation: id("Conversation"),
     type: { type: String, enum: ["voice", "video"] },
     status: { type: String, default: "ringing" },
@@ -206,6 +209,7 @@ export const Call = model(
   [
     [{ caller: 1, createdAt: -1 }, {}],
     [{ recipient: 1, createdAt: -1 }, {}],
+    [{ participants: 1, createdAt: -1 }, {}],
     [{ conversation: 1, _id: -1 }, {}],
   ],
 );

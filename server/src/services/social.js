@@ -30,7 +30,34 @@ export function emitSession(session, event, data) {
 export function emitOtherSessions(user, session, event, data) {
   io?.to(`user:${user}`).except(`session:${session}`).emit(event, data);
 }
-export async function notify(user, kind, title, link, body = "") {
+export async function pushUser(user, payload) {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT)
+    return;
+  webpush.setVapidDetails(
+    env.VAPID_SUBJECT,
+    env.VAPID_PUBLIC_KEY,
+    env.VAPID_PRIVATE_KEY,
+  );
+  const subscriptions = await PushSubscription.find({ user });
+  await Promise.allSettled(
+    subscriptions.map(async (subscription) => {
+      try {
+        await webpush.sendNotification(
+          subscription.toObject(),
+          JSON.stringify(payload),
+          {
+            TTL: payload.kind === "calls" ? 40 : 86400,
+            urgency: payload.kind === "calls" ? "high" : "normal",
+          },
+        );
+      } catch (error) {
+        if ([404, 410].includes(error.statusCode))
+          await subscription.deleteOne();
+      }
+    }),
+  );
+}
+export async function notify(user, kind, title, link, body = "", extra = {}) {
   const target = await User.findById(user);
   if (
     !target ||
@@ -46,36 +73,13 @@ export async function notify(user, kind, title, link, body = "") {
     body: target.notifications.previews ? body : "",
   });
   emitUser(user, "notification", notice);
-  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT)
-    return;
-  webpush.setVapidDetails(
-    env.VAPID_SUBJECT,
-    env.VAPID_PUBLIC_KEY,
-    env.VAPID_PRIVATE_KEY,
-  );
-  const subscriptions = await PushSubscription.find({ user });
-  await Promise.allSettled(
-    subscriptions.map(async (subscription) => {
-      try {
-        await webpush.sendNotification(
-          subscription.toObject(),
-          JSON.stringify({
-            title,
-            body: kind === "calls" ? body : notice.body,
-            link,
-            kind,
-          }),
-          {
-            TTL: kind === "calls" ? 60 : 86400,
-            urgency: kind === "calls" ? "high" : "normal",
-          },
-        );
-      } catch (error) {
-        if ([404, 410].includes(error.statusCode))
-          await subscription.deleteOne();
-      }
-    }),
-  );
+  await pushUser(user, {
+    title,
+    body: kind === "calls" ? body : notice.body,
+    link,
+    kind,
+    ...extra,
+  });
 }
 export async function blocked(a, b) {
   return Boolean(

@@ -2271,20 +2271,211 @@ body.has-call-bar .dynamic-island {
 .call-person h2 {
   margin: 8px 0 0;
 }
+.call-controls-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
 .call-controls {
   display: flex;
-  gap: 15px;
-  margin: 25px;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 20px 0;
 }
 .call-button {
-  width: 58px;
-  height: 58px;
+  width: 54px;
+  height: 54px;
   border: 0;
   border-radius: 50%;
   display: grid;
   place-items: center;
   background: var(--surface-2);
   color: var(--text);
+}
+.call-button.active {
+  background: var(--accent);
+  color: #fff;
+}
+.call-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  width: min(360px, calc(100vw - 32px));
+  max-height: 56vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 36px #0005;
+  padding: 12px;
+  z-index: 98;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.call-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.call-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.call-popover-section small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.call-device-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+.call-device-option span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-device-option.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.call-device-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.call-device-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.call-invite-search {
+  font-size: 14px;
+}
+.call-invite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.call-invite-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.call-invite-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.call-invite-meta strong,
+.call-invite-meta small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.call-invite-meta small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.conference-frame {
+  padding: 10px;
+}
+.conference-grid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+.conference-grid.voice {
+  max-width: 780px;
+  height: auto;
+}
+.conference-voice-stage {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px;
+}
+.conference-tile {
+  position: relative;
+  background: #1b1a28;
+  border: 1px solid #ffffff1a;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 150px;
+}
+.conference-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.conference-avatar-fallback,
+.conference-voice-tile {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.conference-voice-tile {
+  position: relative;
+  padding: 28px 16px 42px;
+  background: var(--surface-2);
+  width: 100%;
+}
+.conference-tile-label {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: #0000008c;
+  color: #fff;
+  font-size: 12px;
+}
+.conference-tile-label small {
+  opacity: 0.85;
+}
+.call-dock .conference-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+.call-dock .conference-tile {
+  min-height: 70px;
+}
+.call-dock .conference-tile-label {
+  font-size: 10px;
+  padding: 2px 5px;
 }
 .call-button.accept {
   background: #26865f;

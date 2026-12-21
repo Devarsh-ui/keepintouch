@@ -461,9 +461,20 @@ export function CallHistory() {
         ) : data.data.length ? (
           data.data.map((row) => (
             <div className="people-row" key={row._id}>
-              <Avatar person={row.peer} />
+              <Avatar
+                person={
+                  row.group
+                    ? { name: row.conversationName || "Conference call" }
+                    : row.peer
+                }
+              />
               <div>
-                <strong>{row.peer?.name || "Unavailable user"}</strong>
+                <strong>
+                  {row.group
+                    ? row.conversationName ||
+                      `Conference (${row.participants?.length || 2} people)`
+                    : row.peer?.name || "Unavailable user"}
+                </strong>
                 <small>
                   {row.type} · {row.direction} · {row.status} ·{" "}
                   {dateText(row.createdAt)}
@@ -472,11 +483,15 @@ export function CallHistory() {
                     : ""}
                 </small>
               </div>
-              {row.peer && (
+              {(row.peer || row.group) && (
                 <button
                   className="icon-button"
                   onClick={() =>
-                    calls.start(row.conversation, row.type, row.peer)
+                    calls.start(
+                      row.conversation,
+                      row.type,
+                      row.peer || { name: row.conversationName || "Conference" },
+                    )
                   }
                   aria-label="Call again"
                 >

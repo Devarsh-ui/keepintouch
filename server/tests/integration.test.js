@@ -687,6 +687,31 @@ test(
       assert.equal((await req("post", `/chat/${id}/read`, { messages: [pendingMessage.data._id] }, bToken)).status, 200);
       const seenReceipt = await req("get", `/chat/${id}/messages?q=Pending%20delivery%20test`, undefined, aToken);
       assert.ok(seenReceipt.data.messages[0].receipts[0].readAt);
+      const sc = await socket(cToken);
+      const bIncomingConf = new Promise((resolve) => sb.once("call:incoming", resolve));
+      const confCall = await event(sa, "call:start", { conversation: id, type: "video" });
+      assert.ok(confCall.data);
+      assert.equal((await bIncomingConf)._id, confCall.data._id);
+      assert.equal((await event(sb, "call:accept", { id: confCall.data._id })).error, undefined);
+      const cIncomingConf = new Promise((resolve) => sc.once("call:incoming", resolve));
+      const invited = await event(sa, "call:invite", { id: confCall.data._id, user: c.data.user._id });
+      assert.equal(invited.error, undefined, JSON.stringify(invited));
+      assert.equal(invited.data.group, true);
+      assert.equal((await cIncomingConf).group, true);
+      const bJoinedNotice = new Promise((resolve) => sb.once("call:participant-joined", resolve));
+      assert.equal((await event(sc, "call:accept", { id: confCall.data._id })).error, undefined);
+      assert.equal((await bJoinedNotice).user, c.data.user._id);
+      const bMeshOffer = new Promise((resolve) => sb.once("call:offer", resolve));
+      assert.equal((await event(sc, "call:offer", { id: confCall.data._id, target: bId, signal: { type: "offer", sdp: "v=0" } })).error, undefined);
+      assert.equal((await bMeshOffer).from, c.data.user._id);
+      const cMeshAnswer = new Promise((resolve) => sc.once("call:answer", resolve));
+      assert.equal((await event(sb, "call:answer", { id: confCall.data._id, target: c.data.user._id, signal: { type: "answer", sdp: "v=0" } })).error, undefined);
+      assert.equal((await cMeshAnswer).from, bId);
+      const bLeftNotice = new Promise((resolve) => sb.once("call:participant-left", resolve));
+      assert.equal((await event(sc, "call:end", { id: confCall.data._id })).error, undefined);
+      assert.equal((await bLeftNotice).user, c.data.user._id);
+      assert.equal((await event(sa, "call:end", { id: confCall.data._id })).error, undefined);
+      sc.disconnect();
       assert.equal(
         (
           await req(
