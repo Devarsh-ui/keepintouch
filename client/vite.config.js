@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+const pkg = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+);
 const apiTarget = `http://127.0.0.1:${process.env.PORT || 4000}`;
 const apiProxy = (ws = false) => ({
   target: apiTarget,
@@ -27,6 +31,9 @@ const apiProxy = (ws = false) => ({
 });
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version || "1.0.0"),
+  },
   plugins: [
     react(),
     VitePWA({

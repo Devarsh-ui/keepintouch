@@ -44,6 +44,7 @@ import {
 } from "../services/push";
 import {
   clearSession,
+  isPwaStandalone,
   profile,
   request,
   showError,
@@ -757,6 +758,7 @@ export function UserSettings() {
             "security",
             "sessions",
             "blocked",
+            "about",
           ].map((value) => (
             <button
               key={value}
@@ -954,6 +956,59 @@ export function UserSettings() {
                 <Empty Icon={ShieldCheck} title="No blocked users">
                   Manage blocked accounts here.
                 </Empty>
+              )}
+            </>
+          )}
+          {tab === "about" && (
+            <>
+              <div className="setting-row">
+                <div>
+                  <strong>Application version</strong>
+                  <p>Keep in Touch release running on this device.</p>
+                </div>
+                <span className="badge text-bg-secondary">
+                  v{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.0"}
+                </span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <strong>App mode</strong>
+                  <p>
+                    {isPwaStandalone()
+                      ? "Installed PWA application"
+                      : "Web browser"}
+                  </p>
+                </div>
+              </div>
+              {isPwaStandalone() && "serviceWorker" in navigator && (
+                <div className="setting-row">
+                  <div>
+                    <strong>App updates</strong>
+                    <p>Check for the latest PWA version.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={async () => {
+                      try {
+                        const reg =
+                          await navigator.serviceWorker.getRegistration();
+                        await reg?.update();
+                        store.dispatch(
+                          toast(
+                            reg?.waiting
+                              ? "Update ready — tap Update now at the top."
+                              : "You’re on the latest version.",
+                          ),
+                        );
+                      } catch (err) {
+                        showError(err);
+                      }
+                    }}
+                  >
+                    Check for updates
+                  </button>
+                </div>
               )}
             </>
           )}
