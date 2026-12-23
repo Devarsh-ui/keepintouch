@@ -71,6 +71,7 @@ export function CallsProvider({ children }) {
   const answerPlayed = useRef(call?.status === "answered" ? call._id : null);
   const restored = useRef(false);
   const pc = useRef(null);
+  const applyingAnswers = useRef(new WeakSet());
   const local = useRef(null);
   const remote = useRef(null);
   const candidates = useRef([]);
@@ -642,12 +643,24 @@ export function CallsProvider({ children }) {
     };
     const answer = async ({ id, signal }) => {
       if (current.current?._id !== id || current.current.otherDevice) return;
+      const connection = pc.current;
+      if (
+        !connection ||
+        signal?.type !== "answer" ||
+        connection.signalingState !== "have-local-offer" ||
+        applyingAnswers.current.has(connection)
+      ) return;
+      applyingAnswers.current.add(connection);
       try {
-        await pc.current.setRemoteDescription(signal);
-        await flush(pc.current);
+        await connection.setRemoteDescription(signal);
+        if (pc.current === connection) await flush(connection);
       } catch (err) {
-        showError(err);
-        end();
+        if (pc.current === connection && current.current?._id === id) {
+          showError(err);
+          end();
+        }
+      } finally {
+        applyingAnswers.current.delete(connection);
       }
     };
     const ice = async ({ id, signal }) => {
