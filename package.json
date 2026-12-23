@@ -6,7 +6,8 @@
     "server"
   ],
   "scripts": {
-    "dev": "concurrently -k -n API,WEB \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev": "concurrently -k -n API,WEB \"npm run dev -w server\" \"npm run dev:web\"",
+    "dev:web": "node client/scripts/wait-api.mjs && npm run dev -w client",
     "build": "npm run build -w client",
     "start": "npm start -w server",
     "test": "npm test -w server",

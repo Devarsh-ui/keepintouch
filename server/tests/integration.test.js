@@ -687,6 +687,34 @@ test(
       assert.equal((await req("post", `/chat/${id}/read`, { messages: [pendingMessage.data._id] }, bToken)).status, 200);
       const seenReceipt = await req("get", `/chat/${id}/messages?q=Pending%20delivery%20test`, undefined, aToken);
       assert.ok(seenReceipt.data.messages[0].receipts[0].readAt);
+      const sc = await socket(cToken);
+      const bIncomingConf = new Promise((resolve) => sb.once("call:incoming", resolve));
+      const confCall = await event(sa, "call:start", { conversation: id, type: "video" });
+      assert.ok(confCall.data);
+      assert.equal((await bIncomingConf)._id, confCall.data._id);
+      assert.equal((await event(sb, "call:accept", { id: confCall.data._id })).error, undefined);
+      const cIncomingConf = new Promise((resolve) => sc.once("call:incoming", resolve));
+      const invited = await event(sa, "call:invite", { id: confCall.data._id, user: c.data.user._id });
+      assert.equal(invited.error, undefined, JSON.stringify(invited));
+      assert.equal(invited.data.group, true);
+      assert.equal((await cIncomingConf).group, true);
+      const bJoinedNotice = new Promise((resolve) => sb.once("call:participant-joined", resolve));
+      assert.equal((await event(sc, "call:accept", { id: confCall.data._id })).error, undefined);
+      assert.equal((await bJoinedNotice).user, c.data.user._id);
+      const bMeshOffer = new Promise((resolve) => sb.once("call:offer", resolve));
+      assert.equal((await event(sc, "call:offer", { id: confCall.data._id, target: bId, signal: { type: "offer", sdp: "v=0" } })).error, undefined);
+      assert.equal((await bMeshOffer).from, c.data.user._id);
+      const cMeshAnswer = new Promise((resolve) => sc.once("call:answer", resolve));
+      assert.equal((await event(sb, "call:answer", { id: confCall.data._id, target: c.data.user._id, signal: { type: "answer", sdp: "v=0" } })).error, undefined);
+      assert.equal((await cMeshAnswer).from, bId);
+      const bMediaState = new Promise((resolve) => sb.once("call:media-state", resolve));
+      assert.equal((await event(sa, "call:media-state", { id: confCall.data._id, camera: false, muted: true })).error, undefined);
+      assert.equal((await bMediaState).camera, false);
+      const bLeftNotice = new Promise((resolve) => sb.once("call:participant-left", resolve));
+      assert.equal((await event(sc, "call:end", { id: confCall.data._id })).error, undefined);
+      assert.equal((await bLeftNotice).user, c.data.user._id);
+      assert.equal((await event(sa, "call:end", { id: confCall.data._id })).error, undefined);
+      sc.disconnect();
       assert.equal(
         (
           await req(
@@ -798,6 +826,36 @@ test(
         password: "DifferentPass123!",
       });
       assert.equal(login.status, 200);
+      const pwaLogin = await req("post", "/auth/login", {
+        identifier: "bob",
+        password: "DifferentPass123!",
+        pwa: true,
+      });
+      assert.equal(pwaLogin.status, 200);
+      assert.ok(pwaLogin.data.refreshToken);
+      const bobSessions = await req("get", "/users/sessions", undefined, pwaLogin.data.accessToken);
+      const currentPwa = bobSessions.data.find((s) => s.current);
+      const webSession = bobSessions.data.find((s) => !s.current);
+      assert.equal(currentPwa.pwa, true);
+      assert.equal(webSession.pwa, false);
+      assert.ok(new Date(currentPwa.expiresAt).getTime() - Date.now() > 365 * 86400000);
+      assert.ok(new Date(webSession.expiresAt).getTime() - Date.now() <= 2 * 86400000);
+      // Body-based refresh without cookie + rotation grace window should keep PWA session alive
+      const pwaRefresh = await req("post", "/auth/refresh", {
+        pwa: true,
+        refreshToken: pwaLogin.data.refreshToken,
+      });
+      assert.equal(pwaRefresh.status, 200);
+      assert.ok(pwaRefresh.data.refreshToken);
+      assert.notEqual(pwaRefresh.data.refreshToken, pwaLogin.data.refreshToken);
+      const pwaGraceRetry = await req("post", "/auth/refresh", {
+        pwa: true,
+        refreshToken: pwaLogin.data.refreshToken,
+      });
+      assert.equal(pwaGraceRetry.status, 200);
+      assert.ok(pwaGraceRetry.data.refreshToken);
+      const afterPwaRefresh = await req("get", "/users/sessions", undefined, pwaGraceRetry.data.accessToken);
+      assert.equal(afterPwaRefresh.data.find((s) => s.current).pwa, true);
       const refreshed = await req(
         "post",
         "/auth/refresh",

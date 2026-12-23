@@ -3,7 +3,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { MotionConfig } from "framer-motion";
 import { useRegisterSW } from "virtual:pwa-register/react";
-import { X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import { Busy, ThemeManager, Toast } from "./components/common";
 import { CallsProvider } from "./components/Calls";
 import {
@@ -43,6 +43,8 @@ const AdminModule = lazy(() =>
 );
 import {
   clearSession,
+  isPwaStandalone,
+  lastRefreshAt,
   profile,
   refresh,
   session,
@@ -69,37 +71,198 @@ function Protected({ admin = false }) {
   return <Outlet />;
 }
 function ServiceWorker() {
+  const regRef = useRef(null);
+  const lastCheckRef = useRef(0);
+  const [hasWaiting, setHasWaiting] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const {
     needRefresh: [needRefresh],
     updateServiceWorker,
-  } = useRegisterSW();
+  } = useRegisterSW({
+    onRegisteredSW(_url, reg) {
+      if (!reg) return;
+      regRef.current = reg;
+      if (reg.waiting) {
+        setHasWaiting(true);
+        window.dispatchEvent(new Event("kit-sw-waiting"));
+      }
+      reg.addEventListener("updatefound", () => {
+        const worker = reg.installing;
+        if (!worker) return;
+        worker.addEventListener("statechange", () => {
+          if (
+            worker.state === "installed" &&
+            navigator.serviceWorker?.controller
+          ) {
+            setHasWaiting(true);
+            window.dispatchEvent(new Event("kit-sw-waiting"));
+          }
+        });
+      });
+    },
+  });
   const [online, setOnline] = useState(navigator.onLine);
   const [dismissed, setDismissed] = useState(false);
-  const [pwa, setPwa] = useState(
-    () =>
-      window.matchMedia("(display-mode: standalone)").matches ||
-      navigator.standalone === true,
-  );
+  const [pwa, setPwa] = useState(isPwaStandalone);
+  const hasUpdate = needRefresh || hasWaiting;
+
+  const applyUpdate = async () => {
+    if (updating) return;
+    setUpdating(true);
+    let timer;
+    const onControllerChange = () => {
+      clearTimeout(timer);
+      window.location.reload();
+    };
+    navigator.serviceWorker?.addEventListener?.(
+      "controllerchange",
+      onControllerChange,
+      { once: true },
+    );
+    try {
+      const reg =
+        regRef.current || (await navigator.serviceWorker?.getRegistration?.());
+      if (reg?.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      await updateServiceWorker(true);
+    } catch {
+      window.location.reload();
+    }
+    timer = setTimeout(() => {
+      window.location.reload();
+    }, 1800);
+  };
+
   useEffect(() => {
     const change = () => setOnline(navigator.onLine);
     const mode = window.matchMedia("(display-mode: standalone)");
-    const modeChange = () =>
-      setPwa(mode.matches || navigator.standalone === true);
+    const modeChange = () => setPwa(isPwaStandalone());
+    const showPrompt = () => {
+      setDismissed(false);
+      setHasWaiting(true);
+    };
+    const applyFromSettings = () => {
+      applyUpdate();
+    };
     window.addEventListener("online", change);
     window.addEventListener("offline", change);
     mode.addEventListener("change", modeChange);
+    window.addEventListener("kit-sw-prompt", showPrompt);
+    window.addEventListener("kit-sw-apply", applyFromSettings);
     return () => {
       window.removeEventListener("online", change);
       window.removeEventListener("offline", change);
       mode.removeEventListener("change", modeChange);
+      window.removeEventListener("kit-sw-prompt", showPrompt);
+      window.removeEventListener("kit-sw-apply", applyFromSettings);
+    };
+  }, [updating, updateServiceWorker]);
+
+  useEffect(() => {
+    const check = () => {
+      if (
+        !navigator.onLine ||
+        document.visibilityState !== "visible" ||
+        Date.now() - lastCheckRef.current < 60_000
+      )
+        return;
+      lastCheckRef.current = Date.now();
+      regRef.current?.update?.().catch(() => {});
+    };
+    const timer = setInterval(check, 15 * 60_000);
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
     };
   }, []);
   useEffect(() => {
-    if (needRefresh) setDismissed(false);
-  }, [needRefresh]);
+    document.documentElement.classList.toggle("is-pwa", pwa);
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      viewport.setAttribute(
+        "content",
+        pwa
+          ? "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+          : "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
+      );
+    }
+    const syncAppHeight = () => {
+      const vv = window.visualViewport;
+      const height = Math.round(vv?.height || window.innerHeight);
+      document.documentElement.style.setProperty("--app-height", `${height}px`);
+      if (vv?.offsetTop) window.scrollTo(0, 0);
+    };
+    syncAppHeight();
+    window.addEventListener("resize", syncAppHeight);
+    window.visualViewport?.addEventListener("resize", syncAppHeight);
+    window.visualViewport?.addEventListener("scroll", syncAppHeight);
+    if (!pwa) {
+      return () => {
+        window.removeEventListener("resize", syncAppHeight);
+        window.visualViewport?.removeEventListener("resize", syncAppHeight);
+        window.visualViewport?.removeEventListener("scroll", syncAppHeight);
+      };
+    }
+    const isEditable = (target) =>
+      Boolean(target?.closest?.("input, textarea, [contenteditable='true']"));
+    const blockCopySelect = (event) => {
+      if (!isEditable(event.target)) event.preventDefault();
+    };
+    const blockWheelZoom = (event) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    };
+    const blockPinchZoom = (event) => {
+      if (event.touches?.length > 1) event.preventDefault();
+    };
+    const blockGesture = (event) => event.preventDefault();
+    const blockShortcut = (event) => {
+      const key = event.key?.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && ["+", "=", "-", "_", "0"].includes(key)) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        key === "f12" ||
+        (mod && event.shiftKey && ["i", "j", "c"].includes(key)) ||
+        (mod && key === "u") ||
+        (mod && key === "c" && !isEditable(event.target))
+      ) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("selectstart", blockCopySelect);
+    document.addEventListener("copy", blockCopySelect);
+    document.addEventListener("cut", blockCopySelect);
+    document.addEventListener("contextmenu", blockCopySelect);
+    document.addEventListener("keydown", blockShortcut);
+    document.addEventListener("wheel", blockWheelZoom, { passive: false });
+    document.addEventListener("touchmove", blockPinchZoom, { passive: false });
+    document.addEventListener("gesturestart", blockGesture, { passive: false });
+    document.addEventListener("gesturechange", blockGesture, { passive: false });
+    return () => {
+      window.removeEventListener("resize", syncAppHeight);
+      window.visualViewport?.removeEventListener("resize", syncAppHeight);
+      window.visualViewport?.removeEventListener("scroll", syncAppHeight);
+      document.removeEventListener("selectstart", blockCopySelect);
+      document.removeEventListener("copy", blockCopySelect);
+      document.removeEventListener("cut", blockCopySelect);
+      document.removeEventListener("contextmenu", blockCopySelect);
+      document.removeEventListener("keydown", blockShortcut);
+      document.removeEventListener("wheel", blockWheelZoom);
+      document.removeEventListener("touchmove", blockPinchZoom);
+      document.removeEventListener("gesturestart", blockGesture);
+      document.removeEventListener("gesturechange", blockGesture);
+    };
+  }, [pwa]);
   useEffect(() => {
-    if (needRefresh && !pwa) updateServiceWorker(true);
-  }, [needRefresh, pwa, updateServiceWorker]);
+    if (hasUpdate) setDismissed(false);
+  }, [hasUpdate]);
+  useEffect(() => {
+    if (hasUpdate && !pwa) applyUpdate();
+  }, [hasUpdate, pwa]);
   return (
     <>
       {!online && (
@@ -107,23 +270,35 @@ function ServiceWorker() {
           You’re offline. Messaging and calling need an internet connection.
         </div>
       )}
-      {pwa && needRefresh && !dismissed && (
-        <div className="update-banner" role="status">
-          <span>An app update is available.</span>
+      {pwa && hasUpdate && !dismissed && (
+        <div className="dynamic-island dynamic-island-update" role="status">
+          <span className="dynamic-island-icon" aria-hidden="true">
+            <RefreshCw size={15} className={updating ? "kit-spin" : ""} />
+          </span>
+          <span className="dynamic-island-copy">
+            <strong>App update ready</strong>
+            <small>
+              {updating
+                ? "Installing latest version…"
+                : "Tap Update for the latest version"}
+            </small>
+          </span>
           <button
             type="button"
-            className="update-banner-action"
-            onClick={() => updateServiceWorker(true)}
+            className="dynamic-island-action"
+            disabled={updating}
+            onClick={applyUpdate}
           >
-            Update now
+            {updating ? "Updating…" : "Update"}
           </button>
           <button
             type="button"
-            className="update-banner-close"
+            className="dynamic-island-close"
+            disabled={updating}
             onClick={() => setDismissed(true)}
             aria-label="Dismiss update notice"
           >
-            <X size={15} />
+            <X size={14} />
           </button>
         </div>
       )}
@@ -140,7 +315,7 @@ function Runtime() {
   const locationPath = useRef(location.pathname);
   locationPath.current = location.pathname;
   useEffect(() => {
-    refresh().catch(() => dispatch(session(null)));
+    refresh().catch(() => {});
     request("get", "/public/settings")
       .then((value) => dispatch(updateSettings(value)))
       .catch(() => {});
@@ -171,13 +346,25 @@ function Runtime() {
     }
     if (socket.connected) socket.emit("auth:refresh", { token });
     else socket.connect();
-    const timer = setInterval(() => refresh().catch(() => {}), 8 * 60000);
+    const timer = setInterval(
+      () => refresh().catch(() => {}),
+      (isPwaStandalone() ? 4 * 60 : 8) * 60000,
+    );
     return () => clearInterval(timer);
   }, [token]);
   useEffect(() => {
     const reconnectIfReady = () => {
-      if (store.getState().token && !socket.connected && navigator.onLine)
-        socket.connect();
+      const state = store.getState();
+      if (!navigator.onLine || !state.user) return;
+      if (!state.token || Date.now() - lastRefreshAt() > 4 * 60_000) {
+        refresh()
+          .then((data) => {
+            if (data?.accessToken && !socket.connected) socket.connect();
+          })
+          .catch(() => {});
+        return;
+      }
+      if (!socket.connected) socket.connect();
     };
     window.addEventListener("online", reconnectIfReady);
     window.addEventListener("focus", reconnectIfReady);

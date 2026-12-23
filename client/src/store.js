@@ -2,6 +2,56 @@ import { configureStore, createSlice } from "@reduxjs/toolkit";
 import axios from "axios";
 import { io } from "socket.io-client";
 
+const PWA_USER_KEY = "kit-pwa-user";
+const PWA_REFRESH_KEY = "kit-pwa-refresh";
+
+export function isPwaStandalone() {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    window.navigator.standalone === true
+  );
+}
+
+function readCachedPwaUser() {
+  if (!isPwaStandalone()) return null;
+  try {
+    const raw = localStorage.getItem(PWA_USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPwaUser(user) {
+  try {
+    if (user && isPwaStandalone()) {
+      localStorage.setItem(PWA_USER_KEY, JSON.stringify(user));
+    } else if (!user) {
+      localStorage.removeItem(PWA_USER_KEY);
+    }
+  } catch {}
+}
+
+function readCachedPwaRefresh() {
+  if (!isPwaStandalone()) return "";
+  try {
+    return localStorage.getItem(PWA_REFRESH_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeCachedPwaRefresh(refreshToken) {
+  try {
+    if (refreshToken && isPwaStandalone()) {
+      localStorage.setItem(PWA_REFRESH_KEY, refreshToken);
+    } else if (!refreshToken) {
+      localStorage.removeItem(PWA_REFRESH_KEY);
+    }
+  } catch {}
+}
+
 const slice = createSlice({
   name: "app",
   initialState: {
@@ -17,11 +67,25 @@ const slice = createSlice({
       state.user = action.payload?.user || null;
       state.token = action.payload?.accessToken || null;
       state.ready = true;
+      if (state.user) {
+        state.theme = state.user.theme || "system";
+        writeCachedPwaUser(state.user);
+        if (action.payload?.refreshToken)
+          writeCachedPwaRefresh(action.payload.refreshToken);
+      } else {
+        writeCachedPwaUser(null);
+        writeCachedPwaRefresh(null);
+      }
+    },
+    offlineReady(state, action) {
+      if (!state.user && action.payload) state.user = action.payload;
       if (state.user) state.theme = state.user.theme || "system";
+      state.ready = true;
     },
     profile(state, action) {
       state.user = action.payload;
       state.theme = action.payload.theme || "system";
+      writeCachedPwaUser(action.payload);
     },
     theme(state, action) {
       state.theme = action.payload;
@@ -38,7 +102,9 @@ const slice = createSlice({
     },
   },
 });
-export const { session, profile, theme, toast, settings } = slice.actions;
+
+export const { session, offlineReady, profile, theme, toast, settings } =
+  slice.actions;
 export const store = configureStore({ reducer: slice.reducer });
 const API_ORIGIN = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const SOCKET_ORIGIN = (
@@ -53,10 +119,21 @@ export const socket = io(SOCKET_ORIGIN || undefined, {
   transports: ["websocket", "polling"],
   auth: (cb) => cb({ token: store.getState().token }),
 });
+
 let refreshPromise;
+let lastRefreshed = 0;
+export const lastRefreshAt = () => lastRefreshed;
+
 export async function refresh() {
-  const requestRefresh = () =>
-    api.post("/auth/refresh", {}, { skipRefresh: true, timeout: 15000 });
+  const requestRefresh = () => {
+    const pwa = isPwaStandalone();
+    const cachedRefresh = pwa ? readCachedPwaRefresh() : "";
+    return api.post(
+      "/auth/refresh",
+      { pwa, ...(cachedRefresh ? { refreshToken: cachedRefresh } : {}) },
+      { skipRefresh: true, timeout: 45000 },
+    );
+  };
   if (!refreshPromise)
     refreshPromise = (
       navigator.locks
@@ -64,11 +141,17 @@ export async function refresh() {
         : requestRefresh()
     )
       .then(({ data }) => {
+        lastRefreshed = Date.now();
         store.dispatch(session(data));
         return data;
       })
       .catch((error) => {
-        store.dispatch(session(null));
+        const status = error?.response?.status;
+        if (status === 401 || status === 403) {
+          store.dispatch(session(null));
+        } else if (!store.getState().ready) {
+          store.dispatch(offlineReady(readCachedPwaUser()));
+        }
         throw error;
       })
       .finally(() => {
@@ -76,6 +159,7 @@ export async function refresh() {
       });
   return refreshPromise;
 }
+
 api.interceptors.request.use((config) => {
   if (config.method === "get" && !config.timeout) config.timeout = 20000;
   const value = store.getState().token;
@@ -122,5 +206,7 @@ export function emit(event, data) {
 export function clearSession() {
   socket.disconnect();
   sessionStorage.removeItem("kit-invite");
+  writeCachedPwaUser(null);
+  writeCachedPwaRefresh(null);
   store.dispatch(session(null));
 }

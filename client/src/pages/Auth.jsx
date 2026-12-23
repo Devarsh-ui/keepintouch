@@ -10,8 +10,7 @@ import {
 } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 import { Brand, Busy, Field, ThemeSelect } from "../components/common";
-import { AmbientHero } from "../components/AmbientHero";
-import { request, errorText, session } from "../store";
+import { isPwaStandalone, request, errorText, session } from "../store";
 
 export function PasswordField({
   name = "password",
@@ -89,6 +88,9 @@ export function AuthPage({ mode }) {
         navigate(`/verify?email=${encodeURIComponent(data.email)}`);
       } else {
         if (mode === "login") data.remember = Boolean(data.remember);
+        if (mode === "login" || mode === "verify") {
+          data.pwa = isPwaStandalone();
+        }
         const result = await request("post", `/auth/${mode}`, data);
         if (mode === "login" || mode === "verify") {
           dispatch(session(result));

@@ -42,6 +42,7 @@ import {
   Modal,
   ThemeSelect,
   InstallButton,
+  useInstalledApp,
   dateText,
 } from "../components/common";
 import { NotificationsList } from "../components/NotificationsDrawer";
@@ -57,6 +58,7 @@ import {
 } from "../services/push";
 import {
   clearSession,
+  isPwaStandalone,
   profile,
   request,
   showError,
@@ -77,21 +79,44 @@ const mobileItems = coreTabs;
 export function WorkspaceLayout() {
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
-  const location = useLocation();
-  const inActiveChat = /^\/app\/chats\/[^/]+/.test(location.pathname);
-  const showBottomNav =
-    location.pathname === "/app/chats" ||
-    location.pathname === "/app/chats/" ||
-    location.pathname === "/app/groups" ||
-    location.pathname === "/app/connections" ||
-    location.pathname === "/app/calls";
+  const conversations = useData("/chat/conversations");
   const [askPush, setAskPush] = useState(
     () =>
       notificationSupported() &&
       Notification.permission === "default" &&
       !localStorage.getItem("kit-push-dismissed"),
   );
-
+  useEffect(() => {
+    const onUpdated = (event) => {
+      if (Array.isArray(event.detail)) conversations.setData(event.detail);
+    };
+    const reload = () => conversations.reload();
+    window.addEventListener("kit-conversations-updated", onUpdated);
+    socket.on("message", reload);
+    socket.on("conversation", reload);
+    socket.on("notification", reload);
+    socket.on("connect", reload);
+    return () => {
+      window.removeEventListener("kit-conversations-updated", onUpdated);
+      socket.off("message", reload);
+      socket.off("conversation", reload);
+      socket.off("notification", reload);
+      socket.off("connect", reload);
+    };
+  }, []);
+  const unreadChats = conversations.data.filter(
+    (row) => !row.settings?.archived && (row.unreadCount > 0 || row.settings?.unread),
+  ).length;
+  const unreadGroups = conversations.data.filter(
+    (row) =>
+      row.type === "group" &&
+      !row.settings?.archived &&
+      (row.unreadCount > 0 || row.settings?.unread),
+  ).length;
+  useEffect(() => {
+    if (unreadChats > 0) navigator.setAppBadge?.(unreadChats).catch?.(() => {});
+    else navigator.clearAppBadge?.().catch?.(() => {});
+  }, [unreadChats]);
   async function turnOnPush() {
     try {
       const result = await syncPushSubscription(true);
@@ -117,28 +142,18 @@ export function WorkspaceLayout() {
           <Brand small link={false} />
         </div>
         <nav aria-label="Workspace navigation">
-          {desktopItems.map(([url, label, Icon]) => {
-            const active =
-              location.pathname === `/app/${url}` ||
-              location.pathname.startsWith(`/app/${url}/`);
+          {items.map(([url, label, Icon]) => {
+            const count =
+              url === "chats" ? unreadChats : url === "groups" ? unreadGroups : 0;
             return (
-              <NavLink
-                key={url}
-                to={`/app/${url}`}
-                title={label}
-                className={active ? "active" : ""}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="desktopRailPill"
-                    className="rail-active-pill"
-                    transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                  />
+              <NavLink key={url} to={`/app/${url}`} title={label}>
+                <Icon size={22} />
+                <span>{label}</span>
+                {count > 0 && (
+                  <span className="rail-badge" aria-label={`${count} unread`}>
+                    {count > 99 ? "99+" : count}
+                  </span>
                 )}
-                <span className="rail-link-inner">
-                  <Icon size={20} />
-                  <span>{label}</span>
-                </span>
               </NavLink>
             );
           })}
@@ -640,44 +655,57 @@ export function CallHistory() {
         title="Calls"
         description="Your recent voice and video call activity."
       />
-      <div className="page-sheet">
-        <section className="workspace-card">
-          {data.loading ? (
-            <Busy />
-          ) : data.data.length ? (
-            data.data.map((row) => (
-              <div className="people-row" key={row._id}>
-                <Avatar person={row.peer} />
-                <div>
-                  <strong>{row.peer?.name || "Unavailable user"}</strong>
-                  <small>
-                    {row.type} · {row.direction} · {row.status} ·{" "}
-                    {dateText(row.createdAt)}
-                    {row.answeredAt && row.endedAt
-                      ? ` · ${Math.floor((new Date(row.endedAt) - new Date(row.answeredAt)) / 1000)}s`
-                      : ""}
-                  </small>
-                </div>
-                {row.peer && (
-                  <button
-                    className="lavender-circle-btn"
-                    onClick={() =>
-                      calls.start(row.conversation, row.type, row.peer)
-                    }
-                    aria-label="Call again"
-                  >
-                    {row.type === "video" ? <Video size={17} /> : <Phone size={17} />}
-                  </button>
-                )}
+      <section className="workspace-card">
+        {data.loading ? (
+          <Busy />
+        ) : data.data.length ? (
+          data.data.map((row) => (
+            <div className="people-row" key={row._id}>
+              <Avatar
+                person={
+                  row.group
+                    ? { name: row.conversationName || "Conference call" }
+                    : row.peer
+                }
+              />
+              <div>
+                <strong>
+                  {row.group
+                    ? row.conversationName ||
+                      `Conference (${row.participants?.length || 2} people)`
+                    : row.peer?.name || "Unavailable user"}
+                </strong>
+                <small>
+                  {row.type} · {row.direction} · {row.status} ·{" "}
+                  {dateText(row.createdAt)}
+                  {row.answeredAt && row.endedAt
+                    ? ` · ${Math.floor((new Date(row.endedAt) - new Date(row.answeredAt)) / 1000)}s`
+                    : ""}
+                </small>
               </div>
-            ))
-          ) : (
-            <Empty title="No calls yet" Icon={Phone}>
-              Your voice and video call history will appear here.
-            </Empty>
-          )}
-        </section>
-      </div>
+              {(row.peer || row.group) && (
+                <button
+                  className="icon-button"
+                  onClick={() =>
+                    calls.start(
+                      row.conversation,
+                      row.type,
+                      row.peer || { name: row.conversationName || "Conference" },
+                    )
+                  }
+                  aria-label="Call again"
+                >
+                  {row.type === "video" ? <Video /> : <Phone />}
+                </button>
+              )}
+            </div>
+          ))
+        ) : (
+          <Empty title="No calls yet" Icon={Phone}>
+            Your voice and video call history will appear here.
+          </Empty>
+        )}
+      </section>
     </div>
   );
 }
@@ -848,16 +876,35 @@ export function UserSettings() {
   const dispatch = useDispatch();
   const sessions = useData("/users/sessions");
   const blocks = useData("/users/blocks");
-  const [tab, setTab] = useState(null);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [ringVolume, setRingVolume] = useState(
-    user.notifications.ringtoneVolume ?? 65,
-  );
+  const [tab, setTab] = useState("appearance");
+  const installed = useInstalledApp();
+  const [pwa, setPwa] = useState(isPwaStandalone);
+  const [updateReady, setUpdateReady] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [ringVolume, setRingVolume] = useState(user.notifications.ringtoneVolume ?? 65);
   const preview = useRef(null);
   useEffect(() => {
     setRingVolume(user.notifications.ringtoneVolume ?? 65);
   }, [user.notifications.ringtoneVolume]);
   useEffect(() => () => preview.current?.(), [tab]);
+  useEffect(() => {
+    const mode = window.matchMedia?.("(display-mode: standalone)");
+    const syncPwa = () => setPwa(isPwaStandalone());
+    const syncWaiting = () => {
+      if (!isPwaStandalone() || !("serviceWorker" in navigator)) return;
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => setUpdateReady(Boolean(reg?.waiting)))
+        .catch(() => {});
+    };
+    syncWaiting();
+    mode?.addEventListener?.("change", syncPwa);
+    window.addEventListener("kit-sw-waiting", syncWaiting);
+    return () => {
+      mode?.removeEventListener?.("change", syncPwa);
+      window.removeEventListener("kit-sw-waiting", syncWaiting);
+    };
+  }, []);
   const [modal, setModal] = useState("");
   const [emailStep, setEmailStep] = useState(false);
   const navigate = useNavigate();
@@ -966,64 +1013,154 @@ export function UserSettings() {
   }
 
   return (
-    <div className="kit-settings-page">
-      {/* Minimal Top Bar */}
-      <header className="kit-settings-topbar">
-        <button
-          type="button"
-          className="dark-circle-btn"
-          aria-label={tab ? "Back to settings" : "Back to messages"}
-          onClick={() => (tab ? setTab(null) : navigate("/app/chats"))}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h1>{activeSection ? activeSection[1] : "Settings"}</h1>
-        {!tab ? (
-          <button
-            type="button"
-            className="dark-circle-btn"
-            aria-label="Edit profile"
-            title="Edit profile"
-            onClick={() => setTab("profile")}
-          >
-            <Pencil size={17} />
-          </button>
-        ) : (
-          <span className="topbar-spacer" aria-hidden="true" />
-        )}
-      </header>
-
-      <div className="kit-settings-container">
-        <AnimatePresence mode="wait">
-          {!tab ? (
-            <motion.div
-              key="settings-hub"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="kit-settings-hub"
+    <div className="workspace-page settings-page">
+      <SectionHeading
+        title="Settings"
+        description="Make your experience work the way you want."
+      />
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          {[
+            "appearance",
+            "privacy",
+            "notifications",
+            "security",
+            "sessions",
+            "blocked",
+            "about",
+          ].map((value) => (
+            <button
+              key={value}
+              className={tab === value ? "active" : ""}
+              onClick={() => setTab(value)}
             >
-              {/* Centered Profile Hero Section */}
-              <section className="kit-settings-hero">
-                <div className="kit-settings-avatar-ring">
-                  <Avatar person={user} size={88} />
+              {value}
+              <ChevronRight size={17} />
+            </button>
+          ))}
+        </nav>
+        <section className="workspace-card settings-card">
+          <h2>{tab[0].toUpperCase() + tab.slice(1)}</h2>
+          {tab === "appearance" && (<>
+            <div className="setting-row">
+              <div>
+                <strong>Color theme</strong>
+                <p>Choose light, dark or system default.</p>
+              </div>
+              <ThemeSelect />
+            </div>
+            {!installed && (
+              <div className="setting-row">
+                <div>
+                  <strong>Install Keep in Touch</strong>
+                  <p>Open the app directly from your desktop or home screen.</p>
                 </div>
-                {(user.about || user.availability) && (
-                  <span className="kit-settings-status-pill">
-                    {user.about || user.availability}
-                  </span>
-                )}
-                <h2>{user.name}</h2>
-                <span className="info-handle-pill">@{user.username}</span>
-              </section>
-
-              {/* Clean Vertical Settings List (Existing Features Only) */}
-              <nav
-                className="kit-settings-list"
-                aria-label="Settings sections"
-              >
-                {settingsSections.map(([key, title, subtitle, Icon]) => (
+                <InstallButton />
+              </div>
+            )}
+          </>)}
+          {tab === "privacy" && (
+            <>
+              <label className="setting-row"><div><strong>Read receipts</strong><p>Allow people to see blue checkmarks when you read their messages.</p></div><span className="form-check form-switch"><input className="form-check-input" role="switch" type="checkbox" checked={user.privacy.receipts} onChange={event => save({ privacy: { receipts: event.target.checked } })} /></span></label>
+              {[
+                ["avatar", "Profile photo"],
+                ["about", "About"],
+                ["online", "Online status"],
+                ["lastSeen", "Last seen"],
+                ["requests", "Connection requests"],
+                ["calls", "Who can call you"],
+                ["groups", "Who can add you to groups"],
+              ].map(([key, label]) => (
+                <label className="setting-row" key={key}>
+                  {label}
+                  <select
+                    className="form-select"
+                    value={user.privacy[key]}
+                    onChange={(event) =>
+                      save({ privacy: { [key]: event.target.value } })
+                    }
+                  >
+                    {["everyone", "connections", "nobody"].map((value) => (
+                      <option key={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </>
+          )}
+          {tab === "notifications" && (
+            <>
+              {[
+                ["personal", "Personal messages"],
+                ["group", "Group messages"],
+                ["calls", "Calls"],
+                ["requests", "Connection requests"],
+                ["sounds", "Notification sounds"],
+                ["previews", "Message previews"],
+              ].map(([key, label]) => (
+                <label className="setting-row" key={key}>
+                  {label}
+                  <input
+                    type="checkbox"
+                    checked={user.notifications[key]}
+                    onChange={(event) =>
+                      save({ notifications: { [key]: event.target.checked } })
+                    }
+                  />
+                </label>
+              ))}
+              <div className="setting-row">
+                <div><strong>Incoming call ringtone</strong><p>Choose the sound played when someone calls you.</p></div>
+                <div className="ringtone-picker"><select className="form-select" aria-label="Ringtone" value={user.notifications.ringtone || "classic"} onChange={event=>save({ notifications: { ringtone: event.target.value } })}>{ringtones.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select><button type="button" className="btn btn-outline" disabled={user.notifications.ringtone === "silent" || ringVolume === 0} onClick={()=>{preview.current?.();preview.current=playCallTone("incoming",{...user.notifications,ringtoneVolume:ringVolume});}}><Play size={15}/> Preview</button></div>
+              </div>
+              <label className="setting-row"><div><strong>Call sound volume</strong><p>{ringVolume}%</p></div><input aria-label="Call sound volume" type="range" min="0" max="100" step="5" value={ringVolume} onChange={event=>setRingVolume(Number(event.target.value))} onPointerUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onKeyUp={()=>save({notifications:{ringtoneVolume:ringVolume}})} onBlur={()=>{if(ringVolume !== (user.notifications.ringtoneVolume ?? 65))save({notifications:{ringtoneVolume:ringVolume}});}}/></label>
+              <label className="setting-row"><div><strong>Outgoing and connection sounds</strong><p>Ringback, waiting for a connection, and the answer chime.</p></div><span className="form-check form-switch"><input className="form-check-input" type="checkbox" role="switch" checked={user.notifications.callTones !== false} onChange={event=>save({notifications:{callTones:event.target.checked}})} /></span></label>
+              {pushEnabled ? (
+                <button className="btn btn-outline mt-3" onClick={disablePush}>
+                  Disable browser notifications
+                </button>
+              ) : (
+                <button className="btn btn-primary mt-3" onClick={enablePush}>
+                  Enable browser notifications
+                </button>
+              )}
+              {pushNotice && <p className="muted mt-2">{pushNotice}</p>}
+            </>
+          )}
+          {tab === "security" && (
+            <>
+              {[
+                ["password", "Change password"],
+                ["email", "Change email address"],
+                ["phone", "Change phone number"],
+                ["delete", "Delete account"],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  className={`setting-row security-button ${key === "delete" ? "danger-text" : ""}`}
+                  onClick={() => {
+                    setEmailStep(false);
+                    setModal(key);
+                  }}
+                >
+                  {label}
+                  <ChevronRight size={18} />
+                </button>
+              ))}
+            </>
+          )}
+          {tab === "sessions" && (
+            <>
+              {sessions.data.map((row) => (
+                <div className="setting-row" key={row._id}>
+                  <div>
+                    <strong>
+                      {row.current ? "Current device" : "Device session"}
+                      {row.pwa ? " · App (stays signed in)" : ""}
+                    </strong>
+                    <p>{row.device}</p>
+                    <small>{dateText(row.createdAt)}</small>
+                  </div>
                   <button
                     key={key}
                     type="button"
@@ -1458,7 +1595,97 @@ export function UserSettings() {
               )}
             </motion.section>
           )}
-        </AnimatePresence>
+          {tab === "about" && (
+            <>
+              <div className="setting-row">
+                <div>
+                  <strong>Application version</strong>
+                  <p>Keep in Touch release running on this device.</p>
+                </div>
+                <span className="badge text-bg-secondary">
+                  v{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.0"}
+                </span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <strong>App mode</strong>
+                  <p>
+                    {pwa ? "Installed PWA application" : "Web browser"}
+                  </p>
+                </div>
+              </div>
+              {pwa && "serviceWorker" in navigator && (
+                <div className="setting-row">
+                  <div>
+                    <strong>App updates</strong>
+                    <p>
+                      {updateReady
+                        ? "A new PWA version is ready to install."
+                        : "Check for the latest PWA version."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={updateReady ? "btn btn-primary" : "btn btn-outline"}
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      if (checkingUpdate) return;
+                      setCheckingUpdate(true);
+                      try {
+                        const reg =
+                          await navigator.serviceWorker.getRegistration();
+                        if (reg?.waiting) {
+                          window.dispatchEvent(new Event("kit-sw-apply"));
+                          return;
+                        }
+                        await reg?.update();
+                        const hasNew = await new Promise((resolve) => {
+                          if (reg?.waiting) return resolve(true);
+                          const worker = reg?.installing;
+                          if (!worker) return resolve(false);
+                          const timer = setTimeout(() => {
+                            worker.removeEventListener("statechange", onState);
+                            resolve(Boolean(reg.waiting));
+                          }, 10000);
+                          const onState = () => {
+                            if (
+                              worker.state === "installed" ||
+                              worker.state === "redundant"
+                            ) {
+                              clearTimeout(timer);
+                              worker.removeEventListener("statechange", onState);
+                              resolve(Boolean(reg.waiting));
+                            }
+                          };
+                          worker.addEventListener("statechange", onState);
+                        });
+                        if (hasNew) {
+                          setUpdateReady(true);
+                          window.dispatchEvent(new Event("kit-sw-prompt"));
+                          store.dispatch(
+                            toast("Update ready — tap Update in the top bar."),
+                          );
+                        } else {
+                          store.dispatch(toast("You’re on the latest version."));
+                        }
+                      } catch (err) {
+                        showError(err);
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                  >
+                    {checkingUpdate
+                      ? "Checking…"
+                      : updateReady
+                        ? "Update now"
+                        : "Check for updates"}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
       </div>
 
       {modal && (

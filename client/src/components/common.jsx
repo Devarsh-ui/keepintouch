@@ -312,17 +312,33 @@ window.addEventListener("appinstalled", () => {
   installEvent = null;
   window.dispatchEvent(new Event("kit-install"));
 });
-export function InstallButton({ instructions = false, compact = false, className = "" }) {
-  const [available, setAvailable] = useState(Boolean(installEvent));
-  const [installed, setInstalled] = useState(standalone() || installedThisSession);
+export function useInstalledApp() {
+  const [installed, setInstalled] = useState(
+    () => standalone() || installedThisSession,
+  );
   useEffect(() => {
     const mode = window.matchMedia("(display-mode: standalone)");
-    const update = () => { setAvailable(Boolean(installEvent)); setInstalled(standalone() || installedThisSession); };
+    const update = () => setInstalled(standalone() || installedThisSession);
     window.addEventListener("kit-install", update);
     mode.addEventListener("change", update);
-    return () => { window.removeEventListener("kit-install", update); mode.removeEventListener("change", update); };
+    return () => {
+      window.removeEventListener("kit-install", update);
+      mode.removeEventListener("change", update);
+    };
+  }, []);
+  return installed;
+}
+export function InstallButton({ instructions = false, compact = false, className = "" }) {
+  const [available, setAvailable] = useState(Boolean(installEvent));
+  const installed = useInstalledApp();
+  useEffect(() => {
+    const update = () => setAvailable(Boolean(installEvent));
+    window.addEventListener("kit-install", update);
+    return () => window.removeEventListener("kit-install", update);
   }, []);
   const classes = compact ? `install-compact ${className}` : `btn btn-outline install-app-button ${className}`;
+  const label = compact ? "Install" : "Install app";
+  const iconSize = compact ? 14 : 16;
   if (installed) return instructions ? <p className="success-text">Keep in Touch is installed.</p> : null;
   return available ? (
     <button
@@ -339,7 +355,7 @@ export function InstallButton({ instructions = false, compact = false, className
         } catch { showError(new Error("Open the browser menu to install Keep in Touch.")); }
       }}
     >
-      <Download size={17} /> <span>Install app</span>
+      <Download size={iconSize} /> <span>{label}</span>
     </button>
   ) : instructions ? (
     <p className="muted">
@@ -347,7 +363,7 @@ export function InstallButton({ instructions = false, compact = false, className
     </p>
   ) : (
     <Link className={classes} to="/install" aria-label="Install Keep in Touch" title="Install app">
-      <Download size={17} /> <span>Install app</span>
+      <Download size={iconSize} /> <span>{label}</span>
     </Link>
   );
 }

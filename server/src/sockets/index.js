@@ -111,6 +111,8 @@ export function attachSockets(server) {
     handler("call:start", (user, data) => callStart(user, socket, data));
     for (const event of [
       "alerting",
+      "media-state",
+      "invite",
       "accept",
       "reject",
       "end",

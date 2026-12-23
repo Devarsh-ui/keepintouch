@@ -87,7 +87,7 @@ export const publicUser = (user) => ({
 export const accessToken = (user, session) =>
   jwt.sign({ sid: session.id }, env.JWT_ACCESS_SECRET, {
     subject: user.id,
-    expiresIn: "10m",
+    expiresIn: session.pwa ? "12h" : "10m",
     algorithm: "HS256",
   });
 export async function authenticate(value) {

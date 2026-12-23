@@ -11,18 +11,21 @@ if (assets.length) {
 } else {
   // Development modules must stay fresh while Vite is running.
   self.addEventListener("install", () => self.skipWaiting());
-  self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
   self.addEventListener("fetch", event => {
     const url = new URL(event.request.url);
     if (event.request.mode !== "navigate" || url.origin !== self.location.origin || url.pathname.startsWith("/api")) return;
     event.respondWith(fetch(event.request).catch(() => new Response("<!doctype html><meta name='viewport' content='width=device-width'><title>Keep in Touch</title><h1>You're offline</h1><p>Reconnect to use Keep in Touch.</p>", { headers: { "Content-Type": "text/html; charset=utf-8" }, status: 503 })));
   });
 }
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
 self.addEventListener("push", (event) => {
-  const { title, body, link, kind } = event.data?.json() || {};
+  const data = event.data?.json() || {};
+  const { title, body, link, kind, callId, tag } = data;
   const target =
     typeof link === "string" && link.startsWith("/app/") ? link : "/app/chats";
   event.waitUntil(
@@ -40,23 +43,41 @@ self.addEventListener("push", (event) => {
         )
       )
         return;
+      const isRingingCall = kind === "calls" && !/missed/i.test(title || "");
       await self.registration.showNotification(title || "Keep in Touch", {
         body,
         icon: "/icon-192.png",
         badge: "/icon-192.png",
-        tag: kind === "calls" ? "kit-call" : target,
+        tag: tag || (kind === "calls" ? "kit-call" : target),
         renotify: true,
-        requireInteraction: kind === "calls",
-        vibrate:
-          kind === "calls" ? [300, 150, 300, 150, 300] : [120, 60, 120],
-        data: { link: target },
+        requireInteraction: isRingingCall,
+        vibrate: isRingingCall
+          ? [500, 250, 500, 250, 500, 250, 500]
+          : kind === "calls"
+            ? [180, 80, 180]
+            : [120, 60, 120],
+        ...(isRingingCall && callId
+          ? {
+              actions: [
+                { action: "answer", title: "Answer" },
+                { action: "decline", title: "Decline" },
+              ],
+            }
+          : {}),
+        data: { link: target, callId, kind },
       });
     })(),
   );
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = event.notification.data?.link || "/app/chats";
+  const baseTarget = event.notification.data?.link || "/app/chats";
+  const callId = event.notification.data?.callId;
+  const action = event.action;
+  const target =
+    action && callId
+      ? `${baseTarget}${baseTarget.includes("?") ? "&" : "?"}callAction=${encodeURIComponent(action)}&callId=${encodeURIComponent(callId)}`
+      : baseTarget;
   event.waitUntil(
     (async () => {
       const clients = await self.clients.matchAll({
@@ -65,7 +86,11 @@ self.addEventListener("notificationclick", (event) => {
       });
       for (const client of clients) {
         if (new URL(client.url).origin === self.location.origin) {
-          if (client.navigate) await client.navigate(target).catch(() => {});
+          if (action && callId) {
+            client.postMessage({ type: "CALL_NOTIFICATION_ACTION", action, callId });
+          } else if (client.navigate) {
+            await client.navigate(target).catch(() => {});
+          }
           return client.focus();
         }
       }
