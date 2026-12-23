@@ -621,6 +621,7 @@ export function Chats({ groupsOnly = false }) {
   function submit(event) {
     event.preventDefault();
     if (uploading) return;
+    composerInputRef.current?.focus({ preventScroll: true });
     if (file) {
       upload(file).catch(() => {});
       return;

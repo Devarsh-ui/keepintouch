@@ -210,6 +210,8 @@ export function ChatComposer({
             </div>
             <motion.button
               type="submit"
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
               whileTap={{ scale: 0.93 }}
               className="send-button"
               disabled={uploading || (!text.trim() && !file)}
