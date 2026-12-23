@@ -514,6 +514,7 @@ export function MessageBubble({
   onJumpToMessage,
   onOpenImage,
   selected,
+  selectionActive,
   onSelect,
   showAuthor = true,
   showMeta = true,
@@ -522,6 +523,25 @@ export function MessageBubble({
   searchQuery = "",
 }) {
   const sender = message.sender?.name || "You";
+  const hold = useRef(null);
+  const holdPoint = useRef(null);
+  const heldAt = useRef(0);
+  const clearHold = () => {
+    clearTimeout(hold.current);
+    hold.current = null;
+    holdPoint.current = null;
+  };
+  useEffect(() => () => clearTimeout(hold.current), []);
+  const openActions = (element) => {
+    if (message.state) return;
+    heldAt.current = Date.now();
+    navigator.vibrate?.(10);
+    if (selectionActive) {
+      onSelect(message._id);
+      return;
+    }
+    onAction(message, element.getBoundingClientRect(), own);
+  };
   const canSwipeReply = !message.deletedAt && !message.state && Boolean(onReply);
   const swipeX = useMotionValue(0);
   const [armed, setArmed] = useState(false);
@@ -634,6 +654,37 @@ export function MessageBubble({
         >
           <div
             className={`message-bubble ${isImageOnly ? "has-image-only" : ""} ${!message.deletedAt && message.media?.mime?.startsWith("image/") && !isImageOnly ? "has-image-with-text" : ""}`}
+            onClickCapture={(event) => {
+              if (Date.now() - heldAt.current < 700) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
+              if (selectionActive && !message.state) {
+                event.preventDefault();
+                event.stopPropagation();
+                onSelect(message._id);
+              }
+            }}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || message.state) return;
+              clearHold();
+              const element = event.currentTarget;
+              holdPoint.current = { x: event.clientX, y: event.clientY };
+              hold.current = setTimeout(() => openActions(element), 500);
+            }}
+            onPointerMove={(event) => {
+              const point = holdPoint.current;
+              if (point && Math.hypot(event.clientX - point.x, event.clientY - point.y) > 10) clearHold();
+            }}
+            onPointerUp={clearHold}
+            onPointerCancel={clearHold}
+            onPointerLeave={clearHold}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              clearHold();
+              if (Date.now() - heldAt.current > 800) openActions(event.currentTarget);
+            }}
           >
             {message.deletedAt ? (
               <i className="muted">Message deleted</i>
@@ -692,7 +743,7 @@ export function MessageBubble({
           )}
         </motion.div>
       </div>
-      {(showMeta || message.state === "failed") && (
+      {(showMeta || (own && !message.deletedAt) || message.state === "failed") && (
         <div className="bubble-meta">
           <span>{timeOf(message.createdAt)}</span>
           {own && !message.deletedAt && <MessageReceipt message={message} />}

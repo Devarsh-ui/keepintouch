@@ -25,3 +25,47 @@
   .update-banner-copy small { display: none; }
   .update-banner { gap: 8px; padding: 9px 10px; }
 }
+.message-bubble, .message-text {
+  -webkit-touch-callout: none;
+}
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input, textarea, [contenteditable="true"], [contenteditable=""] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.message-menu {
+  position: static;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 5px;
+  opacity: 1;
+  flex-shrink: 0;
+}
+.message-menu:focus-visible {
+  opacity: 1;
+}
+.message-receipt.read-status { color: #38a9f4; }
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 20px;
+  border-top: 1px solid var(--obsidian-border);
+  background: var(--obsidian);
+  color: var(--obsidian-ink);
+}
+.selection-bar > span { flex: 1; white-space: nowrap; }
+.selection-bar-actions { display: flex; align-items: center; gap: 8px; }
+.selection-bar .cream-pill-btn:disabled { opacity: .55; }
+.selection-bar .icon-button { flex-shrink: 0; color: var(--obsidian-ink); }
+.message-selected .message-bubble {
+  outline: 2px solid var(--lavender-accent);
+  outline-offset: 2px;
+}

@@ -85,6 +85,27 @@ function ServiceWorker() {
       navigator.standalone === true,
   );
   useEffect(() => {
+    const viewport = document.querySelector('meta[name="viewport"]');
+    const original = viewport?.content;
+    if (pwa && viewport) {
+      viewport.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content";
+    }
+    const editable = (target) => target instanceof Element &&
+      Boolean(target.closest("input, textarea, [contenteditable='true'], [contenteditable='']"));
+    const restrict = (event) => {
+      if (!editable(event.target)) event.preventDefault();
+    };
+    document.addEventListener("selectstart", restrict);
+    document.addEventListener("copy", restrict);
+    document.addEventListener("cut", restrict);
+    return () => {
+      if (viewport && original) viewport.content = original;
+      document.removeEventListener("selectstart", restrict);
+      document.removeEventListener("copy", restrict);
+      document.removeEventListener("cut", restrict);
+    };
+  }, [pwa]);
+  useEffect(() => {
     const change = () => setOnline(navigator.onLine);
     const mode = window.matchMedia("(display-mode: standalone)");
     const modeChange = () =>

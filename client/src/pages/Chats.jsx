@@ -641,6 +641,7 @@ export function Chats({ groupsOnly = false }) {
 
   async function bulkDeleteForMe() {
     if (!selected.length) return;
+    setActionPending(true);
     const ids = [...selected];
     const succeeded = [];
     const failed = [];
@@ -661,6 +662,7 @@ export function Chats({ groupsOnly = false }) {
       listings.reload();
     }
     setSelected(failed);
+    setActionPending(false);
     if (failed.length) {
       store.dispatch(
         toast(`Deleted ${succeeded.length}; ${failed.length} failed`),
@@ -1116,9 +1118,11 @@ export function Chats({ groupsOnly = false }) {
                     <span>
                       <strong>{selected.length}</strong> selected
                     </span>
+                    <div className="selection-bar-actions">
                     <button
                       type="button"
                       className="cream-pill-btn btn-sm-pill"
+                      disabled={actionPending}
                       onClick={bulkDeleteForMe}
                     >
                       Delete for me
@@ -1131,6 +1135,7 @@ export function Chats({ groupsOnly = false }) {
                     >
                       <X size={17} />
                     </button>
+                    </div>
                   </motion.div>
                 )}
               </AnimatePresence>

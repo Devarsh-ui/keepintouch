@@ -139,6 +139,7 @@ export function MessageTimeline({
                     isHighlighted={highlightedId === row._id}
                     onOpenImage={onOpenImage}
                     selected={selected.includes(row._id)}
+                    selectionActive={selected.length > 0}
                     onSelect={onSelect}
                     showAuthor={isGroup && !sameAsPrev}
                     showMeta={!sameAsNext}
