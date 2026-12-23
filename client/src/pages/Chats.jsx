@@ -1,332 +1,42 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useSelector } from "react-redux";
+import { AnimatePresence, motion } from "framer-motion";
 import {
-  Archive,
   ArrowLeft,
-  Check,
-  CheckCheck,
-  ChevronDown,
-  Download,
-  Ellipsis,
-  FileText,
-  Info,
   MessageCircle,
-  Mic,
-  Paperclip,
   Phone,
-  PhoneIncoming,
-  PhoneOutgoing,
-  Pencil,
-  Pin,
-  Plus,
-  Reply,
   Search,
-  Send,
-  Smile,
-  Trash2,
-  Users,
   Video,
   X,
 } from "lucide-react";
-import {
-  Avatar,
-  Busy,
-  Empty,
-  Field,
-  Modal,
-  dateText,
-} from "../components/common";
-import { VoiceRecorder } from "../components/VoiceRecorder";
+import { Avatar, Busy, Empty } from "../components/common";
+import { NotificationsDrawer } from "../components/NotificationsDrawer";
 import { useCalls } from "../components/Calls";
 import { useData, action } from "../hooks/useData";
 import { emit, refresh, request, showError, socket, store, toast } from "../store";
+import { ChatSidebar } from "../components/chat/ChatSidebar";
+import { MessageTimeline } from "../components/chat/MessageTimeline";
+import { MessageContextMenu } from "../components/chat/MessageBubble";
+import { ChatComposer } from "../components/chat/ChatComposer";
+import { DetailsDrawer } from "../components/chat/DetailsDrawer";
+import { ChatModals } from "../components/chat/ChatModals";
+import { ImageLightbox } from "../components/chat/ImageLightbox";
+import {
+  mergeMessage,
+  mergeMessages,
+  nameOf,
+  newClientId,
+} from "../components/chat/chatUtils";
 
-const nameOf = (conversation) =>
-  conversation?.peer?.name || conversation?.name || "Conversation";
-function newClientId() {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
-    return crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-const timeOf = (value) =>
-  value
-    ? new Date(value).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "";
-function mergeMessage(previous, next) {
-  const receipts = new Map();
-  for (const receipt of [
-    ...(previous?.receipts || []),
-    ...(next.receipts || []),
-  ]) {
-    const old = receipts.get(receipt.user);
-    receipts.set(receipt.user, {
-      ...old,
-      ...receipt,
-      deliveredAt: receipt.deliveredAt || old?.deliveredAt,
-      readAt: receipt.readAt || old?.readAt,
-    });
-  }
-  return { ...previous, ...next, receipts: [...receipts.values()] };
-}
-function mergeMessages(previous, incoming) {
-  const rows = new Map(previous.map((row) => [row.clientId || row._id, row]));
-  for (const row of incoming) {
-    const key = row.clientId || row._id;
-    rows.set(key, mergeMessage(rows.get(key), { ...row, state: undefined }));
-  }
-  return [...rows.values()].sort(
-    (a, b) =>
-      new Date(a.createdAt) - new Date(b.createdAt) ||
-      String(a._id).localeCompare(String(b._id)),
-  );
-}
-function callSummary(call, userId) {
-  const own = call.caller === userId;
-  const seconds =
-    call.answeredAt && call.endedAt
-      ? Math.max(
-          0,
-          Math.floor(
-            (new Date(call.endedAt) - new Date(call.answeredAt)) / 1000,
-          ),
-        )
-      : 0;
-  const duration =
-    seconds >= 60
-      ? `${Math.floor(seconds / 60)} min ${seconds % 60} sec`
-      : `${seconds} sec`;
-  const name = call.type === "video" ? "Video call" : "Voice call";
-  const status =
-    {
-      ringing: own ? "Calling…" : "Incoming call",
-      answered: "Call in progress",
-      completed: duration,
-      missed: own ? "No answer" : "Missed call",
-      rejected: own ? "Declined" : "Call declined",
-      cancelled: own ? "Cancelled" : "Call cancelled",
-    }[call.status] || call.status;
-  return { name, status, own };
-}
-function CallRow({ call, userId, redial }) {
-  const { name, status, own } = callSummary(call, userId);
-  const Icon = call.type === "video" ? Video : Phone;
-  const Direction = own ? PhoneOutgoing : PhoneIncoming;
-  return (
-    <div className={`message-row call-row ${own ? "own" : ""}`}>
-      <div className="message-bubble call-bubble">
-        <span
-          className={`call-record-icon ${call.status === "missed" || call.status === "rejected" ? "call-missed" : ""}`}
-        >
-          <Icon size={21} />
-        </span>
-        <div className="call-record-copy">
-          <strong>{name}</strong>
-          <small>
-            <Direction size={13} /> {own ? "Outgoing" : "Incoming"} · {status}
-          </small>
-          <span className="message-time">{timeOf(call.createdAt)}</span>
-        </div>
-        {!["ringing", "answered"].includes(call.status) && (
-          <button
-            type="button"
-            className="icon-button"
-            onClick={redial}
-            aria-label={`Call again (${name.toLowerCase()})`}
-            title="Call again"
-          >
-            <Icon size={17} />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-function Attachment({ media }) {
-  const [url, setUrl] = useState("");
-  const audio = useRef(null);
-  useEffect(() => {
-    let alive = true;
-    request("get", `/media/${media._id}`)
-      .then((data) => {
-        if (alive) setUrl(data.url);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [media._id]);
-  async function download() {
-    try {
-      const data = await request("get", `/media/${media._id}?download=true`);
-      window.open(data.url, "_blank", "noopener");
-    } catch (err) {
-      showError(err);
-    }
-  }
-  return (
-    <div className="attachment">
-      {url && media.mime?.startsWith("image/") ? (
-        <img src={url} alt={media.filename} />
-      ) : url &&
-        (media.mime?.startsWith("audio/") || media.category === "voice") ? (
-        <div className="audio-attachment">
-          <audio ref={audio} controls src={url} />
-          <select
-            aria-label="Playback speed"
-            defaultValue="1"
-            className="form-select form-select-sm"
-            onChange={(event) => {
-              audio.current.playbackRate = Number(event.target.value);
-            }}
-          >
-            {[0.75, 1, 1.5, 2].map((speed) => (
-              <option key={speed} value={speed}>
-                {speed}×
-              </option>
-            ))}
-          </select>
-        </div>
-      ) : url && media.mime?.startsWith("video/") ? (
-        <video controls src={url} />
-      ) : (
-        <span className="attachment-file">
-          <FileText size={22} />
-          {media.filename}
-        </span>
-      )}
-      <button
-        className="icon-button"
-        onClick={download}
-        title="Download attachment"
-        aria-label="Download attachment"
-      >
-        <Download size={17} />
-      </button>
-    </div>
-  );
-}
-function LocalAttachmentPreview({ file }) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    const value = URL.createObjectURL(file);
-    setUrl(value);
-    return () => URL.revokeObjectURL(value);
-  }, [file]);
-  if (file.type.startsWith("image/"))
-    return <img className="file-preview" src={url} alt="Attachment preview" />;
-  if (file.type.startsWith("video/"))
-    return <video className="file-preview" src={url} controls />;
-  return <Paperclip size={17} />;
-}
-function MessageReceipt({ message }) {
-  const status =
-    message.state === "sending"
-      ? "Sending"
-      : message.state === "failed"
-        ? "Failed"
-        : message.receipts?.some((row) => row.readAt)
-          ? "Read"
-          : message.receipts?.some((row) => row.deliveredAt)
-            ? "Delivered"
-            : "Sent";
-  return (
-    <span
-      title={status === "Read" ? "Seen" : status}
-      aria-label={status === "Read" ? "Seen" : status}
-      role="img"
-      className={`message-receipt ${status === "Read" ? "read-status" : ""}`}
-    >
-      {status === "Sending" ? (
-        "…"
-      ) : status === "Failed" ? (
-        "Failed"
-      ) : status === "Sent" ? (
-        <Check size={17} strokeWidth={2.4} />
-      ) : (
-        <CheckCheck size={18} strokeWidth={2.4} />
-      )}
-    </span>
-  );
-}
-function MessageRow({ message, own, reply, onAction, selected, onSelect }) {
-  const sender = message.sender?.name || "You";
-  return (
-    <div
-      className={`message-row ${own ? "own" : ""} ${selected ? "message-selected" : ""}`}
-    >
-      <span className="message-author">{!own && sender}</span>
-      <div className="bubble-wrap">
-        <div className="message-bubble">
-          {message.deletedAt ? (
-            <i>Message deleted</i>
-          ) : (
-            <>
-              {message.forwarded && <small className="muted">Forwarded</small>}
-              {message.replyTo && (
-                <div className="reply-quote">
-                  {reply?.sender?.name || "Reply"}
-                  <br />
-                  {reply?.text || "Attachment or earlier message"}
-                </div>
-              )}
-              {message.media && <Attachment media={message.media} />}
-              <span className="message-text">{message.text}</span>
-              {message.editedAt && <small className="muted">Edited</small>}
-            </>
-          )}
-          <div className="message-time">
-            {timeOf(message.createdAt)}{" "}
-            {own && !message.deletedAt && <MessageReceipt message={message} />}
-          </div>
-          {message.reactions?.length > 0 && (
-            <div className="reactions">
-              {message.reactions.map((row, i) => (
-                <span key={i}>{row.emoji}</span>
-              ))}
-            </div>
-          )}
-        </div>
-        {!message.state && (
-          <button
-            className="message-menu icon-button"
-            onClick={() => onAction(message)}
-            aria-label="Message actions"
-          >
-            <Ellipsis size={18} />
-          </button>
-        )}
-        {selected && (
-          <input
-            aria-label="Selected message"
-            type="checkbox"
-            checked
-            onChange={() => onSelect(message._id)}
-          />
-        )}
-      </div>
-      {message.state === "failed" && (
-        <button className="text-link" onClick={() => onAction(message)}>
-          Retry
-        </button>
-      )}
-    </div>
-  );
-}
 export function Chats({ groupsOnly = false }) {
   const { id } = useParams();
   const user = useSelector((state) => state.user);
   const navigate = useNavigate();
   const calls = useCalls();
   const listings = useData("/chat/conversations");
+  const connections = useData("/users/connections");
+  const notifications = useData("/users/notifications", []);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [messages, setMessages] = useState([]);
@@ -336,11 +46,15 @@ export function Chats({ groupsOnly = false }) {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState("");
-  const [typing, setTyping] = useState("");
+  const [typingByConvo, setTypingByConvo] = useState({});
   const [reply, setReply] = useState(null);
   const [modal, setModal] = useState(null);
+  const [contextMenu, setContextMenu] = useState(null);
+  const [lightboxImage, setLightboxImage] = useState(null);
   const [actionPending, setActionPending] = useState(false);
   const [details, setDetails] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [uploading, setUploading] = useState(false);
@@ -352,8 +66,13 @@ export function Chats({ groupsOnly = false }) {
   const listRef = useRef(null);
   const innerRef = useRef(null);
   const fileRef = useRef(null);
+  const composerInputRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const highlightTimer = useRef(null);
+  const [highlightedId, setHighlightedId] = useState(null);
   const abortRef = useRef(null);
-  const typingTimer = useRef(null);
+  const typingTimers = useRef({});
+  const searchTimer = useRef(null);
   const messageRef = useRef([]);
   const historyRequest = useRef(null);
   const appliedSearch = useRef("");
@@ -367,8 +86,8 @@ export function Chats({ groupsOnly = false }) {
   const loadedIdRef = useRef(null);
   const current = useRef(id);
   current.current = id;
+
   const conversation = listings.data.find((row) => row._id === id);
-  const connections = useData("/users/connections");
   const peerRelation = conversation?.peer
     ? connections.data.find((row) => row.user?._id === conversation.peer._id)
     : null;
@@ -381,6 +100,10 @@ export function Chats({ groupsOnly = false }) {
     attachments: [],
     links: [],
   });
+  const unreadNotifications = notifications.data.filter(
+    (row) => !row.readAt,
+  ).length;
+
   const timeline = [
     ...messages.map((row) => ({ ...row, kind: "message" })),
     ...callHistory.map((row) => ({ ...row, kind: "call" })),
@@ -389,6 +112,7 @@ export function Chats({ groupsOnly = false }) {
       new Date(a.createdAt) - new Date(b.createdAt) ||
       String(a._id).localeCompare(String(b._id)),
   );
+
   const updateMessages = (rows) => {
     setMessages((old) => {
       const next = rows(old);
@@ -396,6 +120,7 @@ export function Chats({ groupsOnly = false }) {
       return next;
     });
   };
+
   const scrollBottom = (behavior = "auto") => {
     const el = listRef.current;
     if (!el) return;
@@ -409,10 +134,12 @@ export function Chats({ groupsOnly = false }) {
     }
     lastScrollTopRef.current = el.scrollTop;
   };
+
   const requestScroll = (behavior = "auto") => {
     pendingScrollRef.current =
       pendingScrollRef.current === "auto" ? "auto" : behavior;
   };
+
   function markRead(rows, conversationId = id) {
     if (document.hidden || !conversationId) return;
     const ids = rows
@@ -446,6 +173,7 @@ export function Chats({ groupsOnly = false }) {
         .catch(() => batch.forEach((messageId) => marked.delete(messageId)));
     }
   }
+
   async function load(
     before,
     search = "",
@@ -522,11 +250,13 @@ export function Chats({ groupsOnly = false }) {
       }
     }
   }
+
   useEffect(() => {
     setReply(null);
     setFile(null);
     setSelected([]);
     setMessageQuery("");
+    setSearchOpen(false);
     setDetails(false);
     setMessages([]);
     setCallHistory([]);
@@ -534,6 +264,7 @@ export function Chats({ groupsOnly = false }) {
     setMore(false);
     setHistoryError("");
     setModal(null);
+    setContextMenu(null);
     setShowScrollBottom(false);
     setUnreadIncoming(0);
     stickToBottomRef.current = true;
@@ -545,13 +276,20 @@ export function Chats({ groupsOnly = false }) {
     messageRef.current = [];
     readIds.current = new Set();
     appliedSearch.current = "";
-    setTyping("");
     load();
     return () => {
       historyRequest.current?.controller.abort();
       historyRequest.current = null;
+      clearTimeout(searchTimer.current);
     };
   }, [id]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [searchOpen]);
+
   useEffect(() => {
     const visible = () => {
       if (!document.hidden && id) markRead(messageRef.current);
@@ -559,6 +297,7 @@ export function Chats({ groupsOnly = false }) {
     document.addEventListener("visibilitychange", visible);
     return () => document.removeEventListener("visibilitychange", visible);
   }, [id]);
+
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -585,6 +324,7 @@ export function Chats({ groupsOnly = false }) {
       scrollBottom(behavior);
     }
   }, [id, conversation?._id, timeline.length, loading]);
+
   useEffect(() => {
     const el = listRef.current;
     const inner = innerRef.current;
@@ -603,9 +343,19 @@ export function Chats({ groupsOnly = false }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [id, conversation?._id]);
+
   useEffect(() => {
     const receive = (message) => {
       listings.reload();
+      if (message.conversation) {
+        clearTimeout(typingTimers.current[message.conversation]);
+        setTypingByConvo((prev) => {
+          if (!prev[message.conversation]) return prev;
+          const next = { ...prev };
+          delete next[message.conversation];
+          return next;
+        });
+      }
       if (message.conversation !== id) return;
       const own = message.sender?._id === user._id;
       if (own || stickToBottomRef.current) {
@@ -643,10 +393,31 @@ export function Chats({ groupsOnly = false }) {
       );
     };
     const typingEvent = (row) => {
-      if (row.conversation === id && row.user !== user._id) {
-        setTyping(row.typing ? `${row.name} is typing…` : "");
-        clearTimeout(typingTimer.current);
-        typingTimer.current = setTimeout(() => setTyping(""), 3000);
+      if (!row?.conversation || row.user === user._id) return;
+      clearTimeout(typingTimers.current[row.conversation]);
+      if (row.typing) {
+        setTypingByConvo((prev) => ({
+          ...prev,
+          [row.conversation]: { user: row.user, name: row.name },
+        }));
+        if (row.conversation === id && stickToBottomRef.current) {
+          requestScroll("smooth");
+        }
+        typingTimers.current[row.conversation] = setTimeout(() => {
+          setTypingByConvo((prev) => {
+            if (!prev[row.conversation]) return prev;
+            const next = { ...prev };
+            delete next[row.conversation];
+            return next;
+          });
+        }, 3500);
+      } else {
+        setTypingByConvo((prev) => {
+          if (!prev[row.conversation]) return prev;
+          const next = { ...prev };
+          delete next[row.conversation];
+          return next;
+        });
       }
     };
     const sync = () => {
@@ -684,8 +455,9 @@ export function Chats({ groupsOnly = false }) {
       notification: () => {
         listings.reload();
         connections.reload();
+        notifications.reload();
       },
-      presence: (presence) =>
+      presence: (presence) => {
         listings.setData((rows) =>
           rows.map((row) =>
             row.peer?._id === presence.user
@@ -699,12 +471,28 @@ export function Chats({ groupsOnly = false }) {
                 }
               : row,
           ),
-        ),
+        );
+        connections.setData((rows) =>
+          rows.map((row) =>
+            row.user?._id === presence.user
+              ? {
+                  ...row,
+                  user: {
+                    ...row.user,
+                    online: presence.online,
+                    lastSeen: presence.lastSeen,
+                  },
+                }
+              : row,
+          ),
+        );
+      },
     };
     Object.entries(bindings).forEach(([event, fn]) => socket.on(event, fn));
     return () =>
       Object.entries(bindings).forEach(([event, fn]) => socket.off(event, fn));
   }, [id, user._id]);
+
   function type(value) {
     setText(value);
     if (id && (!value || Date.now() - outgoingTyping.current > 1500)) {
@@ -714,6 +502,28 @@ export function Chats({ groupsOnly = false }) {
       );
     }
   }
+
+  function handleSearchChange(value) {
+    setMessageQuery(value);
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      const next = value.trim();
+      if (next !== appliedSearch.current) {
+        appliedSearch.current = next;
+        load(undefined, next, false, true);
+      }
+    }, 280);
+  }
+
+  function clearSearch() {
+    clearTimeout(searchTimer.current);
+    setMessageQuery("");
+    if (appliedSearch.current) {
+      appliedSearch.current = "";
+      load(undefined, "", false, true);
+    }
+  }
+
   async function sendPayload(payload) {
     if (!socket.connected) {
       if (store.getState().token) socket.connect();
@@ -733,6 +543,7 @@ export function Chats({ groupsOnly = false }) {
       return request("post", "/chat/messages", payload);
     }
   }
+
   async function send(input, existing) {
     const payload = {
       conversation: id,
@@ -780,6 +591,7 @@ export function Chats({ groupsOnly = false }) {
       showError(err);
     }
   }
+
   async function upload(value, category = "attachment") {
     setUploading(true);
     setProgress(0);
@@ -805,6 +617,7 @@ export function Chats({ groupsOnly = false }) {
       setUploading(false);
     }
   }
+
   function submit(event) {
     event.preventDefault();
     if (uploading) return;
@@ -818,17 +631,57 @@ export function Chats({ groupsOnly = false }) {
     setReply(null);
     emit("typing", { conversation: id, typing: false }).catch(() => {});
   }
+
   const select = (messageId) =>
     setSelected((old) =>
       old.includes(messageId)
         ? old.filter((value) => value !== messageId)
         : [...old, messageId],
     );
+
+  async function bulkDeleteForMe() {
+    if (!selected.length) return;
+    const ids = [...selected];
+    const succeeded = [];
+    const failed = [];
+    for (const messageId of ids) {
+      try {
+        await request("patch", `/chat/messages/${messageId}`, {
+          action: "hide",
+        });
+        succeeded.push(messageId);
+      } catch {
+        failed.push(messageId);
+      }
+    }
+    if (succeeded.length) {
+      updateMessages((old) =>
+        old.filter((row) => !succeeded.includes(row._id)),
+      );
+      listings.reload();
+    }
+    setSelected(failed);
+    if (failed.length) {
+      store.dispatch(
+        toast(`Deleted ${succeeded.length}; ${failed.length} failed`),
+      );
+    } else {
+      store.dispatch(
+        toast(
+          succeeded.length === 1
+            ? "Message deleted for you"
+            : `${succeeded.length} messages deleted for you`,
+        ),
+      );
+    }
+  }
+
   async function messageAction(message, kind, value) {
     try {
       if (kind === "reply") {
         setReply(message);
         setModal(null);
+        requestAnimationFrame(() => composerInputRef.current?.focus());
         return;
       }
       if (kind === "copy") {
@@ -879,6 +732,7 @@ export function Chats({ groupsOnly = false }) {
       setActionPending(false);
     }
   }
+
   async function toggleSetting(key) {
     try {
       await action(
@@ -889,6 +743,7 @@ export function Chats({ groupsOnly = false }) {
       );
     } catch {}
   }
+
   async function createGroup(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -907,6 +762,20 @@ export function Chats({ groupsOnly = false }) {
       navigate(`/app/chats/${row._id}`);
     } catch {}
   }
+
+  function startDirect(targetUserId) {
+    action("post", "/chat/direct", { user: targetUserId }, listings.reload)
+      .then((value) => {
+        setModal(null);
+        navigate(`/app/chats/${value._id}`);
+      })
+      .catch(() => {});
+  }
+
+  const archivedCount = listings.data.filter(
+    (row) => (!groupsOnly || row.type === "group") && row.settings.archived,
+  ).length;
+
   const filtered = listings.data.filter(
     (row) =>
       (!groupsOnly || row.type === "group") &&
@@ -916,178 +785,273 @@ export function Chats({ groupsOnly = false }) {
       (filter !== "unread" || row.unreadCount || row.settings.unread) &&
       nameOf(row).toLowerCase().includes(query.toLowerCase()),
   );
+
+  const activeTyping = id ? typingByConvo[id] || null : null;
+
+  useEffect(() => {
+    if (activeTyping && stickToBottomRef.current) {
+      requestAnimationFrame(() => scrollBottom("smooth"));
+    }
+  }, [activeTyping?.user]);
+
+  const onlineStatus = conversation?.peer?.online
+    ? "Online"
+    : conversation?.peer?.availability
+      ? conversation.peer.availability
+      : conversation?.description || "Group conversation";
+
+  function handleJumpToMessage(messageId) {
+    if (!messageId) return;
+    const node = listRef.current?.querySelector(
+      `[data-message-id="${messageId}"]`,
+    );
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedId(messageId);
+    clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
+  }
+
+  function handleQuickReply(message) {
+    setReply(message);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }
+
+  function handleContextCommand(message, kind, extra) {
+    setContextMenu(null);
+    if (kind === "info") {
+      setModal({ type: "info", message });
+      return;
+    }
+    if (kind === "open-edit") {
+      setModal({ type: "edit", message });
+      return;
+    }
+    if (kind === "open-delete") {
+      setModal({ type: "delete", mode: extra?.mode || "hide", message });
+      return;
+    }
+    if (kind === "open-report") {
+      setModal({ type: "report", message });
+      return;
+    }
+    messageAction(message, kind, extra);
+  }
+
   return (
     <div className={`chat-layout ${id ? "has-conversation" : ""}`}>
-      <aside className="conversation-list">
-        <header className="panel-heading">
-          <div>
-            <span className="eyebrow">YOUR SPACE</span>
-            <h1>{groupsOnly ? "Groups" : "Messages"}</h1>
-          </div>
-          <button
-            className="icon-button primary-icon"
-            aria-label="New conversation"
-            onClick={() => setModal({ type: groupsOnly ? "group" : "new" })}
-          >
-            <Plus size={24} />
-          </button>
-        </header>
-        <div className="search-box">
-          <Search size={18} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search conversations"
-            aria-label="Search conversations"
-          />
-        </div>
-        <div className="chat-filters">
-          {[
-            ["all", "All"],
-            ["unread", "Unread"],
-            ["archived", "Archived"],
-          ].map(([key, label]) => (
-            <button
-              className={filter === key ? "active" : ""}
-              key={key}
-              onClick={() => setFilter(key)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {listings.loading && !listings.data.length ? (
-          <Busy />
-        ) : listings.error && !listings.data.length ? (
-          <div className="chat-history-error">
-            Unable to load conversations.{" "}
-            <button className="text-link" onClick={listings.reload}>
-              Retry
-            </button>
-          </div>
-        ) : filtered.length ? (
-          filtered.map((row) => {
-            const lastCall =
-              row.lastCall &&
-              (!row.last ||
-                new Date(row.lastCall.createdAt) > new Date(row.last.createdAt))
-                ? row.lastCall
-                : null;
-            return (
-              <Link
-                to={`/app/chats/${row._id}`}
-                className={`conversation-item ${id === row._id ? "active" : ""}`}
-                key={row._id}
-              >
-                <Avatar person={row.peer || row} />
-                <div>
-                  <strong>{nameOf(row)}</strong>
-                  <span className="conversation-preview">
-                    {!lastCall &&
-                      row.last?.sender?._id === user._id &&
-                      !row.last.deletedAt && (
-                        <MessageReceipt message={row.last} />
-                      )}
-                    {lastCall
-                      ? `${callSummary(lastCall, user._id).name} · ${callSummary(lastCall, user._id).status}`
-                      : row.last?.deletedAt
-                        ? "Message deleted"
-                        : row.last?.text ||
-                          row.last?.media?.filename ||
-                          "Start a conversation"}
-                  </span>
-                </div>
-                <div className="conversation-meta">
-                  <small>
-                    {timeOf(lastCall?.createdAt || row.last?.createdAt)}
-                  </small>
-                  {row.settings.pinned && <Pin size={13} />}{" "}
-                  {Boolean(row.unreadCount || row.settings.unread) && (
-                    <span className="unread-count">{row.unreadCount || 1}</span>
-                  )}
-                </div>
-              </Link>
-            );
-          })
-        ) : (
-          <Empty title="No conversations yet" Icon={MessageCircle}>
-            Connect with someone or create a group to begin.
-          </Empty>
-        )}
-        <div className="list-bottom">
-          <button
-            className="text-link"
-            onClick={() => setModal({ type: "group" })}
-          >
-            <Users size={18} /> Create a group
-          </button>
-        </div>
-      </aside>
+      <ChatSidebar
+        user={user}
+        groupsOnly={groupsOnly}
+        activeId={id}
+        listings={listings}
+        filtered={filtered}
+        connections={connections.data}
+        query={query}
+        onQueryChange={setQuery}
+        filter={filter}
+        onFilterChange={setFilter}
+        archivedCount={archivedCount}
+        unreadNotifications={unreadNotifications}
+        typingByConvo={typingByConvo}
+        onOpenNotifications={() => setNotifOpen(true)}
+        onNewChat={() => setModal({ type: groupsOnly ? "group" : "new" })}
+        onNewGroup={() => setModal({ type: "group" })}
+        onOpenDirect={startDirect}
+      />
+
       <section className="active-chat">
         {!conversation ? (
           id && listings.loading ? (
             <Busy />
           ) : (
-            <Empty title="A little hello goes a long way." Icon={MessageCircle}>
-              Choose a conversation or start a new one.
-            </Empty>
+            <div className="empty-chat-panel">
+              <div className="empty-chat-obsidian" aria-hidden="true" />
+              <div className="empty-chat-sheet">
+                <Empty title="Start a real conversation" Icon={MessageCircle}>
+                  Select a chat on the left or tap an active friend above to
+                  jump right in.
+                </Empty>
+                <button
+                  type="button"
+                  className="cream-pill-btn mt-3"
+                  onClick={() => setModal({ type: "new" })}
+                >
+                  New conversation
+                </button>
+              </div>
+            </div>
           )
         ) : (
           <>
-            <div className="chat-header">
-              <button
-                className="icon-button mobile-back"
-                aria-label="Back to conversations"
-                onClick={() => navigate("/app/chats")}
-              >
-                <ArrowLeft />
-              </button>
-              <Avatar person={conversation.peer || conversation} />
-              <div className="chat-header-person">
-                <strong>{nameOf(conversation)}</strong>
-                <small>
-                  {typing ||
-                    (conversation.peer?.online
-                      ? "Online"
-                      : conversation.peer?.lastSeen
-                        ? `Last seen ${dateText(conversation.peer.lastSeen)}`
-                        : conversation.peer?.availability) ||
-                    conversation.description ||
-                    "Group conversation"}
-                </small>
+            {/* Dark Obsidian Chat Header */}
+            <header className="chat-header-obsidian">
+              <div className="chat-header-row">
+                <button
+                  type="button"
+                  className="dark-circle-btn mobile-back"
+                  aria-label="Back to conversations"
+                  onClick={() => navigate("/app/chats")}
+                >
+                  <ArrowLeft size={18} />
+                </button>
+
+                <button
+                  type="button"
+                  className="chat-header-trigger"
+                  onClick={() => setDetails(!details)}
+                  aria-label={`Open info for ${nameOf(conversation)}`}
+                  title="Conversation info"
+                >
+                  <span className="chat-header-avatar-outer">
+                    <span className="chat-header-avatar-ring">
+                      <Avatar
+                        person={conversation.peer || conversation}
+                        size={38}
+                      />
+                    </span>
+                    {conversation.peer?.online && (
+                      <i className="header-online-dot" />
+                    )}
+                  </span>
+
+                  <span className="chat-header-person">
+                    <strong>{nameOf(conversation)}</strong>
+                    <AnimatePresence mode="wait" initial={false}>
+                      {activeTyping ? (
+                        <motion.small
+                          key="typing"
+                          className="typing-text header-typing-indicator"
+                          initial={{ opacity: 0, y: 3 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -3 }}
+                          transition={{ duration: 0.16 }}
+                        >
+                          <span>
+                            {conversation.type === "group" && activeTyping.name
+                              ? `${activeTyping.name.split(" ")[0]} typing`
+                              : "typing"}
+                          </span>
+                          <span className="mini-typing-dots" aria-hidden="true">
+                            <i className="kit-typing-dot mini" />
+                            <i className="kit-typing-dot mini" />
+                            <i className="kit-typing-dot mini" />
+                          </span>
+                        </motion.small>
+                      ) : (
+                        <motion.small
+                          key="status"
+                          initial={{ opacity: 0, y: 3 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -3 }}
+                          transition={{ duration: 0.16 }}
+                        >
+                          {onlineStatus}
+                        </motion.small>
+                      )}
+                    </AnimatePresence>
+                  </span>
+                </button>
+
+                <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className={`dark-circle-btn ${searchOpen ? "is-active" : ""}`}
+                    aria-label="Search messages"
+                    title="Search messages"
+                    onClick={() => {
+                      if (searchOpen) {
+                        clearSearch();
+                        setSearchOpen(false);
+                      } else {
+                        setSearchOpen(true);
+                      }
+                    }}
+                  >
+                    <Search size={17} />
+                  </button>
+                  {conversation.type === "direct" && (
+                    <>
+                      <button
+                        type="button"
+                        className="dark-circle-btn"
+                        disabled={directDisconnected}
+                        onClick={() =>
+                          calls.start(id, "voice", conversation.peer)
+                        }
+                        aria-label="Voice call"
+                        title="Voice call"
+                      >
+                        <Phone size={17} />
+                      </button>
+                      <button
+                        type="button"
+                        className="dark-circle-btn"
+                        disabled={directDisconnected}
+                        onClick={() =>
+                          calls.start(id, "video", conversation.peer)
+                        }
+                        aria-label="Video call"
+                        title="Video call"
+                      >
+                        <Video size={17} />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-              {conversation.type === "direct" && (
-                <>
-                  <button
-                    className="icon-button"
-                    disabled={directDisconnected}
-                    onClick={() => calls.start(id, "voice", conversation.peer)}
-                    aria-label="Voice call"
+
+              <AnimatePresence>
+                {searchOpen && (
+                  <motion.div
+                    className="header-search-bar"
+                    initial={{ opacity: 0, height: 0, marginTop: 0 }}
+                    animate={{ opacity: 1, height: "auto", marginTop: 10 }}
+                    exit={{ opacity: 0, height: 0, marginTop: 0 }}
+                    transition={{ duration: 0.18 }}
                   >
-                    <Phone size={21} />
-                  </button>
-                  <button
-                    className="icon-button"
-                    disabled={directDisconnected}
-                    onClick={() => calls.start(id, "video", conversation.peer)}
-                    aria-label="Video call"
-                  >
-                    <Video size={23} />
-                  </button>
-                </>
-              )}
-              <button
-                className="icon-button"
-                aria-label="Conversation information"
-                onClick={() => setDetails(!details)}
-              >
-                <Info size={21} />
-              </button>
-            </div>
-            <div className="chat-thread">
-              <div
-                className="chat-messages"
-                ref={listRef}
+                    <div className="header-search-inner">
+                      <Search size={15} />
+                      <input
+                        ref={searchInputRef}
+                        value={messageQuery}
+                        onChange={(event) =>
+                          handleSearchChange(event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            clearSearch();
+                            setSearchOpen(false);
+                          }
+                        }}
+                        placeholder="Search in this conversation…"
+                        aria-label="Search messages in conversation"
+                      />
+                      {messageQuery && (
+                        <button
+                          type="button"
+                          className="header-search-clear"
+                          aria-label="Clear search"
+                          onClick={clearSearch}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </header>
+
+            {/* Overlapping Rounded White Chat Sheet */}
+            <div className="chat-sheet">
+              <MessageTimeline
+                timeline={timeline}
+                messages={messages}
+                user={user}
+                conversation={conversation}
+                listRef={listRef}
+                innerRef={innerRef}
                 onScroll={() => {
                   const el = listRef.current;
                   if (!el) return;
@@ -1112,909 +1076,301 @@ export function Chats({ groupsOnly = false }) {
                   )
                     load(cursor, appliedSearch.current);
                 }}
-              >
-                <div className="chat-messages-inner" ref={innerRef}>
-                  {more && cursor && (
+                more={more}
+                cursor={cursor}
+                loading={loading}
+                historyError={historyError}
+                onLoadOlder={() => load(cursor, appliedSearch.current)}
+                onRetryHistory={() => load(undefined, appliedSearch.current)}
+                onAction={(message, anchorRect, own) =>
+                  setContextMenu({ message, anchorRect, own })
+                }
+                onReply={handleQuickReply}
+                onJumpToMessage={handleJumpToMessage}
+                highlightedId={highlightedId}
+                onOpenImage={(image) => setLightboxImage(image)}
+                selected={selected}
+                onSelect={select}
+                onRedial={(type, peer) => calls.start(id, type, peer)}
+                showScrollBottom={showScrollBottom}
+                unreadIncoming={unreadIncoming}
+                onScrollBottom={() => {
+                  stickToBottomRef.current = true;
+                  setShowScrollBottom(false);
+                  setUnreadIncoming(0);
+                  scrollBottom("smooth");
+                }}
+                searchQuery={appliedSearch.current}
+                isGroup={conversation.type === "group"}
+                typingUser={activeTyping}
+              />
+
+              <AnimatePresence>
+                {selected.length > 0 && (
+                  <motion.div
+                    className="selection-bar"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 8 }}
+                  >
+                    <span>
+                      <strong>{selected.length}</strong> selected
+                    </span>
                     <button
-                      className="text-link load-older"
-                      disabled={loading}
-                      onClick={() => load(cursor, appliedSearch.current)}
+                      type="button"
+                      className="cream-pill-btn btn-sm-pill"
+                      onClick={bulkDeleteForMe}
                     >
-                      {loading
-                        ? "Loading earlier messages…"
-                        : "Load earlier messages"}
+                      Delete for me
                     </button>
-                  )}
-                  {loading && !timeline.length && <Busy />}
-                  {historyError && (
-                    <div className="chat-history-error">
-                      {historyError}{" "}
-                      <button
-                        className="text-link"
-                        onClick={() => load(undefined, appliedSearch.current)}
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  )}
-                  {!timeline.length && !loading && !historyError && (
-                    <Empty title="Start something meaningful" Icon={MessageCircle}>
-                      Send your first message.
-                    </Empty>
-                  )}
-                  {timeline.map((row, index) => (
-                    <React.Fragment key={row.clientId || row._id}>
-                      {(index === 0 ||
-                        new Date(row.createdAt).toDateString() !==
-                          new Date(
-                            timeline[index - 1].createdAt,
-                          ).toDateString()) && (
-                        <div className="date-separator">
-                          {new Date(row.createdAt).toLocaleDateString([], {
-                            month: "short",
-                            day: "numeric",
-                            year: "numeric",
-                          })}
-                        </div>
-                      )}
-                      {row.kind === "call" ? (
-                        <CallRow
-                          call={row}
-                          userId={user._id}
-                          redial={() =>
-                            calls.start(id, row.type, conversation.peer)
-                          }
-                        />
-                      ) : (
-                        <MessageRow
-                          message={row}
-                          own={row.sender?._id === user._id}
-                          reply={messages.find((item) => item._id === row.replyTo)}
-                          onAction={(message) =>
-                            setModal({ type: "message", message })
-                          }
-                          selected={selected.includes(row._id)}
-                          onSelect={select}
-                        />
-                      )}
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-              {showScrollBottom && (
-                <button
-                  type="button"
-                  className="scroll-bottom-btn"
-                  aria-label="Scroll to latest messages"
-                  title="Scroll to bottom"
-                  onClick={() => {
-                    stickToBottomRef.current = true;
-                    setShowScrollBottom(false);
-                    setUnreadIncoming(0);
-                    scrollBottom("smooth");
-                  }}
-                >
-                  <ChevronDown size={20} />
-                  {unreadIncoming > 0 && (
-                    <span className="scroll-bottom-badge">{unreadIncoming}</span>
-                  )}
-                </button>
-              )}
-            </div>
-            {selected.length > 0 && (
-              <div className="selection-bar">
-                <span>{selected.length} selected</span>
-                <button
-                  className="btn btn-outline"
-                  onClick={async () => {
-                    for (const messageId of selected)
-                      await request("patch", `/chat/messages/${messageId}`, {
-                        action: "hide",
-                      });
-                    updateMessages((old) =>
-                      old.filter((row) => !selected.includes(row._id)),
-                    );
-                    setSelected([]);
-                  }}
-                >
-                  Delete for me
-                </button>
-                <button
-                  className="icon-button"
-                  onClick={() => setSelected([])}
-                  aria-label="Clear selection"
-                >
-                  <X />
-                </button>
-              </div>
-            )}
-            {directDisconnected ? (
-              <div className="composer disconnected-banner">
-                <span>
-                  {peerRelation?.state === "pending"
-                    ? peerRelation.incoming
-                      ? `${nameOf(conversation)} sent a connection request.`
-                      : `Connection request sent to ${nameOf(conversation)}.`
-                    : `You aren’t connected with ${nameOf(conversation)}. Reconnect to message and call.`}
-                </span>
-                {peerRelation?.state === "pending" && peerRelation.incoming ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() =>
-                      action(
-                        "patch",
-                        `/users/connections/${peerRelation._id}`,
-                        { action: "accept" },
-                        () => Promise.all([connections.reload(), listings.reload()]),
-                      ).catch(() => {})
-                    }
-                  >
-                    Accept request
-                  </button>
-                ) : peerRelation?.state !== "pending" ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() =>
-                      action(
-                        "post",
-                        "/users/connections",
-                        { user: conversation.peer._id },
-                        () => Promise.all([connections.reload(), listings.reload()]),
-                      )
-                        .then(() =>
-                          store.dispatch(toast("Connection request sent")),
-                        )
-                        .catch(() => {})
-                    }
-                  >
-                    Reconnect
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-            <form className="composer" onSubmit={submit}>
-              {reply && (
-                <div className="composer-preview">
-                  <Reply size={17} />
-                  <span>
-                    Reply to {reply.sender?.name}: {reply.text || "Attachment"}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    onClick={() => setReply(null)}
-                    aria-label="Cancel reply"
-                  >
-                    <X size={17} />
-                  </button>
-                </div>
-              )}
-              {file && (
-                <div className="composer-preview">
-                  <LocalAttachmentPreview file={file} />
-                  <span>{file.name}</span>
-                  {uploading ? (
-                    <>
-                      <progress value={progress} max="100" />
-                      <button
-                        type="button"
-                        onClick={() => abortRef.current?.abort()}
-                        className="icon-button"
-                        aria-label="Cancel upload"
-                      >
-                        <X />
-                      </button>
-                    </>
-                  ) : (
                     <button
                       type="button"
                       className="icon-button"
-                      onClick={() => setFile(null)}
-                      aria-label="Remove attachment"
+                      onClick={() => setSelected([])}
+                      aria-label="Clear selection"
                     >
-                      <X />
+                      <X size={17} />
                     </button>
-                  )}
-                </div>
-              )}
-              <div className="composer-row">
-                <input
-                  ref={fileRef}
-                  type="file"
-                  hidden
-                  onChange={(event) => {
-                    setFile(event.target.files[0]);
-                    event.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => fileRef.current.click()}
-                  aria-label="Attach file"
-                >
-                  <Paperclip size={23} />
-                </button>
-                <div className="emoji-wrap">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    onClick={() => setEmoji(!emoji)}
-                    aria-label="Emoji selector"
-                  >
-                    <Smile size={22} />
-                  </button>
-                  {emoji && (
-                    <div className="emoji-popover">
-                      {[
-                        "😊",
-                        "❤️",
-                        "😂",
-                        "👍",
-                        "🎉",
-                        "🙌",
-                        "✨",
-                        "👋",
-                        "😢",
-                        "😍",
-                        "🙏",
-                        "🔥",
-                      ].map((value) => (
-                        <button
-                          type="button"
-                          key={value}
-                          onClick={() => {
-                            type(text + value);
-                            setEmoji(false);
-                          }}
-                        >
-                          {value}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <textarea
-                  value={text}
-                  onChange={(event) => type(event.target.value)}
-                  placeholder="Write a message…"
-                  rows={1}
-                  aria-label="Message"
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      submit(event);
-                    }
-                  }}
-                />
-                <VoiceRecorder disabled={uploading} send={upload} />
-                <button
-                  className="send-button"
-                  disabled={uploading || (!text.trim() && !file)}
-                  aria-label="Send message"
-                >
-                  <Send size={20} />
-                </button>
-              </div>
-            </form>
-            )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <ChatComposer
+                text={text}
+                textareaRef={composerInputRef}
+                currentUserId={user._id}
+                onType={type}
+                onSubmit={submit}
+                reply={reply}
+                onClearReply={() => setReply(null)}
+                file={file}
+                fileRef={fileRef}
+                onFileChange={(event) => {
+                  setFile(event.target.files[0]);
+                  event.target.value = "";
+                }}
+                onClearFile={() => setFile(null)}
+                uploading={uploading}
+                progress={progress}
+                onCancelUpload={() => abortRef.current?.abort()}
+                emoji={emoji}
+                onToggleEmoji={() => setEmoji(!emoji)}
+                onPickEmoji={(value) => {
+                  type(text + value);
+                  setEmoji(false);
+                }}
+                onUploadVoice={upload}
+                directDisconnected={directDisconnected}
+                peerRelation={peerRelation}
+                conversationName={nameOf(conversation)}
+                onAcceptRequest={() =>
+                  action(
+                    "patch",
+                    `/users/connections/${peerRelation._id}`,
+                    { action: "accept" },
+                    () => Promise.all([connections.reload(), listings.reload()]),
+                  ).catch(() => {})
+                }
+                onReconnect={() =>
+                  action(
+                    "post",
+                    "/users/connections",
+                    { user: conversation.peer._id },
+                    () => Promise.all([connections.reload(), listings.reload()]),
+                  )
+                    .then(() =>
+                      store.dispatch(toast("Connection request sent")),
+                    )
+                    .catch(() => {})
+                }
+              />
+            </div>
           </>
         )}
       </section>
-      {details && conversation && (
-        <aside className="details-panel">
-          <header>
-            <h2>Conversation</h2>
-            <button
-              className="icon-button"
-              onClick={() => setDetails(false)}
-              aria-label="Close details"
-            >
-              <X />
-            </button>
-          </header>
-          <div className="details-profile">
-            <Avatar person={conversation.peer || conversation} size={72} />
-            <h3>{nameOf(conversation)}</h3>
-            <p>{conversation.peer?.about || conversation.description}</p>
-          </div>
-          <div className="search-box">
-            <Search size={17} />
-            <input
-              placeholder="Search messages"
-              aria-label="Search messages"
-              value={messageQuery}
-              onChange={(event) => setMessageQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  appliedSearch.current = messageQuery.trim();
-                  load(undefined, appliedSearch.current, false, true);
-                }
-              }}
-            />
-          </div>
-          <div className="detail-actions">
-            {[
-              ["pinned", "Pin conversation"],
-              ["archived", "Archive conversation"],
-              ["muted", "Mute notifications"],
-              ["unread", "Mark as unread"],
-            ].map(([key, label]) => (
-              <label className="setting-row" key={key}>
-                {label}
-                <input
-                  type="checkbox"
-                  checked={Boolean(conversation.settings[key])}
-                  onChange={() => toggleSetting(key)}
-                />
-              </label>
-            ))}
-            <button
-              onClick={() => {
-                if (confirm("Clear your conversation history?"))
-                  action(
-                    "patch",
-                    `/chat/${id}/settings`,
-                    { clear: true },
-                    () => {
-                      appliedSearch.current = "";
-                      setMessageQuery("");
-                      load(undefined, "", false, true);
-                      listings.reload();
-                    },
-                  ).catch(() => {});
-              }}
-            >
-              Clear history
-            </button>
-            <button onClick={() => setModal({ type: "report" })}>
-              Report conversation
-            </button>
-            {conversation.peer && (
-              <button
-                onClick={() => {
-                  if (confirm("Block this user?"))
-                    action(
-                      "post",
-                      "/users/blocks",
-                      { user: conversation.peer._id },
-                      listings.reload,
-                    )
-                      .then(() => navigate("/app/chats"))
-                      .catch(() => {});
-                }}
-              >
-                Block user
-              </button>
-            )}
-          </div>
-          <h3>Shared media</h3>
-          {shared.data.attachments.map((media, index) => (
-            <Attachment key={`${media._id}-${index}`} media={media} />
-          ))}
-          <h3>Shared links</h3>
-          {shared.data.links.map((link) => (
-            <a
-              className="shared-link"
-              key={link}
-              href={link}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {link}
-            </a>
-          ))}
-          {conversation.type === "group" && (
-            <>
-              <h3>Members</h3>
-              {groupMembers.data.map((row) => (
-                <div className="mini-person" key={row.user._id}>
-                  <Avatar person={row.user} size={32} />
-                  <span>
-                    {row.user.name}
-                    <small>{row.role}</small>
-                  </span>
-                  {conversation.settings.role === "admin" &&
-                    row.user._id !== user._id && (
-                      <button
-                        className="icon-button"
-                        onClick={() =>
-                          action(
-                            "patch",
-                            `/chat/${id}/members/${row.user._id}`,
-                            { role: row.role === "admin" ? "member" : "admin" },
-                            groupMembers.reload,
-                          ).catch(() => {})
-                        }
-                        title="Change role"
-                      >
-                        <Users size={16} />
-                      </button>
-                    )}
-                  {conversation.settings.role === "admin" &&
-                    row.user._id !== user._id && (
-                      <button
-                        className="icon-button"
-                        onClick={() =>
-                          action(
-                            "delete",
-                            `/chat/${id}/members/${row.user._id}`,
-                            null,
-                            groupMembers.reload,
-                          ).catch(() => {})
-                        }
-                        aria-label="Remove member"
-                      >
-                        <X size={15} />
-                      </button>
-                    )}
-                </div>
-              ))}
-              <button
-                className="btn btn-outline"
-                onClick={() => setModal({ type: "addMember" })}
-              >
-                Add members
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={async () => {
-                  try {
-                    const data = await request("post", "/users/invitations", {
-                      conversation: id,
-                    });
-                    await navigator.clipboard.writeText(data.url);
-                    store.dispatch(toast("Invitation link copied"));
-                  } catch (err) {
-                    showError(err);
-                  }
-                }}
-              >
-                Copy group invitation
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={() => setModal({ type: "groupEdit" })}
-              >
-                Group information
-              </button>
-              <button
-                className="btn btn-outline"
-                onClick={() =>
-                  action(
-                    "delete",
-                    `/chat/${id}/members/${user._id}`,
-                    null,
-                    listings.reload,
-                  )
-                    .then(() => navigate("/app/chats"))
-                    .catch(() => {})
-                }
-              >
-                Leave group
-              </button>
-            </>
-          )}
-        </aside>
-      )}
-      {modal && (
-        <Modal
-          title={
-            modal.type === "message"
-              ? "Message actions"
-              : modal.type === "edit"
-                ? "Edit message"
-                : modal.type === "delete"
-                  ? "Delete message?"
-                  : modal.type === "group"
-                    ? "Create a group"
-                    : modal.type === "new"
-                      ? "New conversation"
-                      : modal.type === "forward"
-                        ? "Forward message"
-                        : modal.type === "report"
-                          ? "Report conversation"
-                          : modal.type === "groupEdit"
-                            ? "Group information"
-                            : "Add members"
+
+      <DetailsDrawer
+        open={details && Boolean(conversation)}
+        conversation={conversation}
+        user={user}
+        shared={shared}
+        groupMembers={groupMembers}
+        directDisconnected={directDisconnected}
+        onClose={() => setDetails(false)}
+        onOpenImage={(image) => setLightboxImage(image)}
+        onStartCall={(type) => calls.start(id, type, conversation.peer)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onToggleSetting={toggleSetting}
+        onClearHistory={() => {
+          if (confirm("Clear your conversation history?"))
+            action("patch", `/chat/${id}/settings`, { clear: true }, () => {
+              clearSearch();
+              load(undefined, "", false, true);
+              listings.reload();
+            }).catch(() => {});
+        }}
+        onReport={() => setModal({ type: "report" })}
+        onBlock={() => {
+          if (confirm("Block this user?"))
+            action(
+              "post",
+              "/users/blocks",
+              { user: conversation.peer._id },
+              listings.reload,
+            )
+              .then(() => navigate("/app/chats"))
+              .catch(() => {});
+        }}
+        onChangeRole={(row) =>
+          action(
+            "patch",
+            `/chat/${id}/members/${row.user._id}`,
+            { role: row.role === "admin" ? "member" : "admin" },
+            groupMembers.reload,
+          ).catch(() => {})
+        }
+        onRemoveMember={(row) =>
+          action(
+            "delete",
+            `/chat/${id}/members/${row.user._id}`,
+            null,
+            groupMembers.reload,
+          ).catch(() => {})
+        }
+        onAddMember={() => setModal({ type: "addMember" })}
+        onCopyInvite={async () => {
+          try {
+            const data = await request("post", "/users/invitations", {
+              conversation: id,
+            });
+            await navigator.clipboard.writeText(data.url);
+            store.dispatch(toast("Invitation link copied"));
+          } catch (err) {
+            showError(err);
           }
-          close={() => setModal(null)}
-        >
-          {modal.type === "new" && (
-            <>
-              <button
-                className="btn btn-outline w-100"
-                onClick={() => setModal({ type: "group" })}
-              >
-                <Users size={18} /> Create a group
-              </button>
-              {connections.data
-                .filter((row) => row.state === "accepted")
-                .map((row) => (
-                  <button
-                    className="person-button"
-                    key={row._id}
-                    onClick={() =>
-                      action(
-                        "post",
-                        "/chat/direct",
-                        { user: row.user._id },
-                        listings.reload,
-                      )
-                        .then((value) => {
-                          setModal(null);
-                          navigate(`/app/chats/${value._id}`);
-                        })
-                        .catch(() => {})
-                    }
-                  >
-                    <Avatar person={row.user} />
-                    {row.user.name}
-                  </button>
-                ))}
-              <Link to="/app/connections" onClick={() => setModal(null)}>
-                Find connections
-              </Link>
-            </>
-          )}
-          {modal.type === "group" && (
-            <form onSubmit={createGroup}>
-              <Field label="Group name" name="name" required />
-              <Field label="Description" name="description" />
-              <h4>Add connections</h4>
-              {connections.data
-                .filter((row) => row.state === "accepted")
-                .map((row) => (
-                  <label className="setting-row" key={row._id}>
-                    {row.user.name}
-                    <input
-                      name="members"
-                      type="checkbox"
-                      value={row.user._id}
-                    />
-                  </label>
-                ))}
-              <button className="btn btn-primary">Create group</button>
-            </form>
-          )}
-          {modal.type === "groupEdit" && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = new FormData(event.currentTarget);
-                action(
-                  "patch",
-                  `/chat/${id}/group`,
-                  {
-                    name: form.get("name"),
-                    description: form.get("description"),
-                    ...(conversation.settings.role === "admin" && {
-                      permissions: Object.fromEntries(
-                        ["send", "edit", "add", "invite"].map((key) => [
-                          key,
-                          form.get(key),
-                        ]),
-                      ),
-                    }),
-                  },
-                  listings.reload,
-                )
-                  .then(() => setModal(null))
-                  .catch(() => {});
-              }}
-            >
-              <Field
-                name="name"
-                label="Name"
-                defaultValue={conversation.name}
-                required
-              />
-              <Field
-                name="description"
-                label="Description"
-                defaultValue={conversation.description}
-              />
-              <Field label="Group photograph">
-                <input
-                  type="file"
-                  className="form-control"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={async (event) => {
-                    const value = event.target.files[0];
-                    if (!value) return;
-                    const form = new FormData();
-                    form.append("file", value);
-                    form.append("category", "group-avatar");
-                    form.append("conversation", id);
-                    try {
-                      await request("post", "/media", form);
-                      await listings.reload();
-                    } catch (error) {
-                      showError(error);
-                    }
-                  }}
-                />
-              </Field>
-              {conversation.settings.role === "admin" &&
-                [
-                  ["send", "Send messages"],
-                  ["edit", "Edit group information"],
-                  ["add", "Add members"],
-                  ["invite", "Manage invitation links"],
-                ].map(([key, label]) => (
-                  <Field label={label} key={key}>
-                    <select
-                      className="form-select"
-                      name={key}
-                      defaultValue={conversation.permissions[key]}
-                    >
-                      <option value="members">All members</option>
-                      <option value="admins">Administrators</option>
-                    </select>
-                  </Field>
-                ))}
-              <button className="btn btn-primary">Save</button>
-            </form>
-          )}
-          {modal.type === "addMember" &&
-            connections.data
-              .filter((row) => row.state === "accepted")
-              .map((row) => (
-                <button
-                  className="person-button"
-                  key={row._id}
-                  onClick={() =>
-                    action(
-                      "post",
-                      `/chat/${id}/members`,
-                      { user: row.user._id },
-                      groupMembers.reload,
-                    )
-                      .then(() => setModal(null))
-                      .catch(() => {})
-                  }
-                >
-                  <Avatar person={row.user} />
-                  {row.user.name}
-                </button>
-              ))}
-          {modal.type === "edit" && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const text = new FormData(event.currentTarget)
-                  .get("text")
-                  .trim();
-                if (text) messageAction(modal.message, "edit", { text });
-              }}
-            >
-              <Field label="Message">
-                <textarea
-                  name="text"
-                  className="form-control"
-                  rows={4}
-                  defaultValue={modal.message.text}
-                  required
-                  maxLength={8000}
-                  autoFocus
-                />
-              </Field>
-              <div className="d-flex justify-content-end gap-2">
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() =>
-                    setModal({ type: "message", message: modal.message })
-                  }
-                >
-                  Cancel
-                </button>
-                <button className="btn btn-primary" disabled={actionPending}>
-                  {actionPending ? "Saving…" : "Save changes"}
-                </button>
-              </div>
-            </form>
-          )}
-          {modal.type === "delete" && (
-            <div>
-              <p>
-                {modal.mode === "delete"
-                  ? "Remove this message from the conversation for all participants?"
-                  : "Remove this message from your conversation?"}
-              </p>
-              <div className="d-flex flex-wrap justify-content-end gap-2">
-                <button
-                  className="btn btn-outline"
-                  onClick={() =>
-                    setModal({ type: "message", message: modal.message })
-                  }
-                >
-                  Cancel
-                </button>
-                <button
-                  className="btn btn-primary"
-                  disabled={actionPending}
-                  onClick={() => messageAction(modal.message, modal.mode)}
-                >
-                  {actionPending
-                    ? "Deleting…"
-                    : modal.mode === "delete"
-                      ? "Delete for everyone"
-                      : "Delete for me"}
-                </button>
-              </div>
-            </div>
-          )}
-          {modal.type === "message" && (
-            <div className="message-action-list">
-              {modal.message.state === "failed" ? (
-                <button onClick={() => messageAction(modal.message, "retry")}>
-                  Retry sending
-                </button>
-              ) : (
-                <>
-                  {!modal.message.deletedAt && (
-                    <>
-                      <button
-                        onClick={() => messageAction(modal.message, "reply")}
-                      >
-                        Reply
-                      </button>
-                      <button
-                        onClick={() => messageAction(modal.message, "copy")}
-                      >
-                        Copy text
-                      </button>
-                      <button
-                        onClick={() => messageAction(modal.message, "forward")}
-                      >
-                        Forward
-                      </button>
-                      <button
-                        onClick={() => messageAction(modal.message, "select")}
-                      >
-                        Select message
-                      </button>
-                      {modal.message.sender?._id === user._id && (
-                        <>
-                          {modal.message.text && (
-                            <button
-                              onClick={() =>
-                                setModal({
-                                  type: "edit",
-                                  message: modal.message,
-                                })
-                              }
-                            >
-                              <Pencil size={16} /> Edit message
-                            </button>
-                          )}
-                          <button
-                            onClick={() =>
-                              setModal({
-                                type: "delete",
-                                mode: "delete",
-                                message: modal.message,
-                              })
-                            }
-                          >
-                            <Trash2 size={16} /> Delete for everyone
-                          </button>
-                        </>
-                      )}
-                    </>
-                  )}
-                  <button
-                    onClick={() =>
-                      setModal({
-                        type: "delete",
-                        mode: "hide",
-                        message: modal.message,
-                      })
-                    }
-                  >
-                    <Trash2 size={16} /> Delete for me
-                  </button>
-                  {!modal.message.deletedAt && (
-                    <button
-                      onClick={() =>
-                        setModal({ type: "report", message: modal.message })
-                      }
-                    >
-                      Report message
-                    </button>
-                  )}
-                  {!modal.message.deletedAt && (
-                    <div className="emoji-reactions">
-                      {["❤️", "👍", "😂", "🎉", "😢", ""].map((value) => (
-                        <button
-                          key={value}
-                          onClick={() =>
-                            messageAction(modal.message, "react", {
-                              emoji: value,
-                            })
-                          }
-                        >
-                          {value || "Remove"}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-          {modal.type === "forward" &&
-            listings.data.map((row) => (
-              <button
-                className="person-button"
-                key={row._id}
-                onClick={() =>
-                  sendPayload({
-                    conversation: row._id,
-                    clientId: newClientId(),
-                    forward: modal.message._id,
-                  })
-                    .then(() => {
-                      setModal(null);
-                      store.dispatch(toast("Message forwarded"));
-                    })
-                    .catch(showError)
-                }
-              >
-                {nameOf(row)}
-              </button>
-            ))}
-          {modal.type === "report" && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const data = Object.fromEntries(
-                  new FormData(event.currentTarget),
-                );
-                action("post", "/users/reports", {
-                  ...data,
-                  conversation: id,
-                  ...(conversation.peer && { target: conversation.peer._id }),
-                  ...(modal.message && { message: modal.message._id }),
-                })
-                  .then(() => {
-                    setModal(null);
-                    store.dispatch(toast("Report submitted"));
-                  })
-                  .catch(() => {});
-              }}
-            >
-              {modal.message && (
-                <p>
-                  The selected message will be submitted as evidence for
-                  administrator review.
-                </p>
-              )}
-              <Field label="Reason">
-                <select className="form-select" name="reason">
-                  {[
-                    "Spam",
-                    "Harassment",
-                    "Inappropriate content",
-                    "Impersonation",
-                    "Suspicious account",
-                    "Other",
-                  ].map((value) => (
-                    <option key={value}>{value}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Details">
-                <textarea name="detail" className="form-control" />
-              </Field>
-              <button className="btn btn-primary">Submit report</button>
-            </form>
-          )}
-        </Modal>
-      )}
+        }}
+        onEditGroup={() => setModal({ type: "groupEdit" })}
+        onLeaveGroup={() =>
+          action(
+            "delete",
+            `/chat/${id}/members/${user._id}`,
+            null,
+            listings.reload,
+          )
+            .then(() => navigate("/app/chats"))
+            .catch(() => {})
+        }
+      />
+
+      <MessageContextMenu
+        menuState={contextMenu}
+        own={Boolean(contextMenu?.own)}
+        onClose={() => setContextMenu(null)}
+        onCommand={handleContextCommand}
+      />
+
+      <ImageLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
+      />
+
+      <NotificationsDrawer
+        open={notifOpen}
+        onClose={() => {
+          setNotifOpen(false);
+          notifications.reload();
+        }}
+      />
+
+      <ChatModals
+        modal={modal}
+        onClose={() => setModal(null)}
+        setModal={setModal}
+        user={user}
+        conversation={conversation}
+        listings={listings.data}
+        connections={connections.data}
+        groupMembers={groupMembers.data}
+        actionPending={actionPending}
+        onStartDirect={startDirect}
+        onCreateGroup={createGroup}
+        onUpdateGroup={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          action(
+            "patch",
+            `/chat/${id}/group`,
+            {
+              name: form.get("name"),
+              description: form.get("description"),
+              ...(conversation.settings.role === "admin" && {
+                permissions: Object.fromEntries(
+                  ["send", "edit", "add", "invite"].map((key) => [
+                    key,
+                    form.get(key),
+                  ]),
+                ),
+              }),
+            },
+            listings.reload,
+          )
+            .then(() => setModal(null))
+            .catch(() => {});
+        }}
+        onUploadGroupAvatar={async (event) => {
+          const value = event.target.files[0];
+          if (!value) return;
+          const form = new FormData();
+          form.append("file", value);
+          form.append("category", "group-avatar");
+          form.append("conversation", id);
+          try {
+            await request("post", "/media", form);
+            await listings.reload();
+            store.dispatch(toast("Group photo updated"));
+          } catch (error) {
+            showError(error);
+          }
+        }}
+        onAddMember={(userId) =>
+          action(
+            "post",
+            `/chat/${id}/members`,
+            { user: userId },
+            groupMembers.reload,
+          )
+            .then(() => setModal(null))
+            .catch(() => {})
+        }
+        onMessageAction={messageAction}
+        onForward={(targetConversationId, messageId) =>
+          sendPayload({
+            conversation: targetConversationId,
+            clientId: newClientId(),
+            forward: messageId,
+          })
+            .then(() => {
+              setModal(null);
+              store.dispatch(toast("Message forwarded"));
+            })
+            .catch(showError)
+        }
+        onSubmitReport={(event) => {
+          event.preventDefault();
+          const data = Object.fromEntries(new FormData(event.currentTarget));
+          action("post", "/users/reports", {
+            ...data,
+            conversation: id,
+            ...(conversation.peer && { target: conversation.peer._id }),
+            ...(modal.message && { message: modal.message._id }),
+          })
+            .then(() => {
+              setModal(null);
+              store.dispatch(toast("Report submitted"));
+            })
+            .catch(() => {});
+        }}
+      />
     </div>
   );
 }

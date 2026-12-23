@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { motion } from "framer-motion";
 import {
   Camera,
   CameraOff,
@@ -13,12 +14,17 @@ import {
   MessageCircle,
   Mic,
   MicOff,
+  Minimize2,
   Phone,
   PhoneOff,
   PictureInPicture2,
+  Share2,
   SwitchCamera,
   Video,
   Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { useSelector } from "react-redux";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -73,6 +79,7 @@ export function CallsProvider({ children }) {
   const [remoteStream, setRemoteStream] = useState(null);
   const [connection, setConnection] = useState("Connecting");
   const [muted, setMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [camera, setCamera] = useState(true);
   const [switching, setSwitching] = useState(false);
   const switchingCamera = useRef(false);
@@ -233,6 +240,13 @@ export function CallsProvider({ children }) {
     mutedRef.current = nextMuted;
     setMuted(nextMuted);
   }
+  function toggleSpeaker() {
+    setSpeakerOn((prev) => {
+      const next = !prev;
+      if (remoteVideo.current) remoteVideo.current.muted = !next;
+      return next;
+    });
+  }
   function toggleCamera() {
     const nextCamera = !cameraRef.current;
     local.current
@@ -252,6 +266,7 @@ export function CallsProvider({ children }) {
     local.current = null;
     setStream(null);
     setMuted(false);
+    setSpeakerOn(true);
     setCamera(true);
     facingModeRef.current = "user";
     setDuration(0);
@@ -1118,130 +1133,402 @@ export function CallsProvider({ children }) {
                 }
               : undefined
           }
-          className={`call-screen ${minimized ? "call-dock" : ""}`}
+          className={`call-screen ${minimized ? "call-dock" : !call.otherDevice && call.type === "video" && call.status === "answered" ? "call-video-full" : "call-voice-full"}`}
           role={minimized ? "region" : "dialog"}
           aria-label={minimized ? "Minimized video call" : "Call"}
         >
-          <div className="call-header">
-            <div className="call-heading"><strong>{minimized ? call.peer?.name || "Your contact" : `Keep in Touch · ${call.type} call`}</strong><span role="status">{statusText}</span></div>
-            <button className="call-minimize" type="button" onClick={minimized ? () => setMinimized(false) : backToChats} aria-label={minimized ? "Open call" : "Minimize call and return to chats"} title={minimized ? "Open call" : "Back to chats"}>{minimized ? <Maximize2 size={20}/> : <MessageCircle size={20}/>}<span>{minimized ? "Open call" : "Back to chats"}</span></button>
-          </div>
-          {!call.otherDevice && call.type === "video" && call.status === "answered" ? (
-            <div className="video-frame">
-              <video ref={remoteVideo} autoPlay playsInline />
-              <video
-                ref={localVideo}
-                className="local-video"
-                muted
-                autoPlay
-                playsInline
-              />
-            </div>
+          {minimized || (!call.otherDevice && call.type === "video" && call.status === "answered") ? (
+            <>
+              <div className="call-header">
+                <div className="call-heading">
+                  <strong>
+                    {minimized
+                      ? call.peer?.name || "Your contact"
+                      : `Kit · ${call.type} call`}
+                  </strong>
+                  <span role="status">{statusText}</span>
+                </div>
+                <button
+                  className="call-minimize"
+                  type="button"
+                  onClick={minimized ? () => setMinimized(false) : backToChats}
+                  aria-label={
+                    minimized
+                      ? "Open call"
+                      : "Minimize call and return to chats"
+                  }
+                  title={minimized ? "Open call" : "Back to chats"}
+                >
+                  {minimized ? (
+                    <Maximize2 size={20} />
+                  ) : (
+                    <MessageCircle size={20} />
+                  )}
+                  <span>{minimized ? "Open call" : "Back to chats"}</span>
+                </button>
+              </div>
+              <div className="video-frame">
+                <video ref={remoteVideo} autoPlay playsInline />
+                <video
+                  ref={localVideo}
+                  className="local-video"
+                  muted
+                  autoPlay
+                  playsInline
+                />
+              </div>
+              {!minimized && (
+                <div className="call-controls">
+                  <button
+                    className="call-button"
+                    onClick={toggleMute}
+                    aria-label={muted ? "Unmute" : "Mute"}
+                  >
+                    {muted ? <MicOff /> : <Mic />}
+                  </button>
+                  <button
+                    className="call-button"
+                    onClick={toggleCamera}
+                    aria-label="Toggle camera"
+                  >
+                    {camera ? <Camera /> : <CameraOff />}
+                  </button>
+                  <button
+                    className="call-button"
+                    onClick={switchCamera}
+                    disabled={switching}
+                    aria-label="Switch camera"
+                  >
+                    <SwitchCamera />
+                  </button>
+                  <button
+                    className="call-button"
+                    onClick={() =>
+                      remoteVideo.current
+                        ?.requestFullscreen?.()
+                        .catch(showError)
+                    }
+                    aria-label="Fullscreen"
+                  >
+                    <Maximize />
+                  </button>
+                  {(document.pictureInPictureEnabled ||
+                    typeof HTMLVideoElement?.prototype
+                      ?.webkitSetPresentationMode === "function") && (
+                    <button
+                      className="call-button"
+                      aria-label="Picture in picture"
+                      onClick={() =>
+                        enterSystemPip().then((ok) => {
+                          if (!ok)
+                            showError(
+                              new Error(
+                                "Picture-in-picture is unavailable on this browser.",
+                              ),
+                            );
+                        })
+                      }
+                    >
+                      <PictureInPicture2 />
+                    </button>
+                  )}
+                  <button
+                    className="call-button decline"
+                    onClick={() => end(false)}
+                    aria-label="End call"
+                  >
+                    <PhoneOff />
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
-            <div className="call-person">
-              <Avatar person={call.peer} size={112} />
-              <h2>{call.peer?.name || "Your contact"}</h2>
-              <p>
-                {statusText}
-              </p>
-              {!call.otherDevice && <audio ref={remoteVideo} autoPlay />}
+            /* Redesigned Full-Screen Voice / Ringing Call UI */
+            <div className="vc-shell">
+              {/* Layer 1: Deep Ambient Lighting */}
+              <div className="vc-ambient-glows" aria-hidden="true">
+                <span className="vc-glow vc-glow-top" />
+                <span className="vc-glow vc-glow-bottom" />
+              </div>
+
+              {/* Layer 2: Micro-Pattern Doodle Watermark */}
+              <div className="vc-doodle-layer" aria-hidden="true" />
+
+              {/* Layer 4: Soft Floating Micro-Particles */}
+              <div className="vc-particles" aria-hidden="true">
+                {[
+                  ["12%", "18%", 4, 0, 9.5],
+                  ["84%", "16%", 3, 1.2, 11],
+                  ["22%", "42%", 3, 0.6, 10.2],
+                  ["76%", "38%", 5, 2.1, 12],
+                  ["10%", "68%", 4, 1.4, 9.8],
+                  ["88%", "64%", 3, 0.3, 10.6],
+                  ["32%", "26%", 3, 2.8, 11.4],
+                  ["68%", "24%", 4, 1.8, 10],
+                  ["18%", "82%", 3, 0.9, 12.2],
+                  ["80%", "78%", 4, 2.4, 9.4],
+                ].map(([left, top, size, delay, dur], idx) => (
+                  <motion.span
+                    key={idx}
+                    className={`vc-particle ${idx % 2 ? "is-lav" : "is-cream"}`}
+                    style={{ left, top, width: size, height: size }}
+                    animate={{
+                      y: [0, -18, 0],
+                      x: [0, idx % 2 ? 8 : -8, 0],
+                      opacity: [0.06, 0.16, 0.06],
+                    }}
+                    transition={{
+                      duration: dur,
+                      delay,
+                      repeat: Infinity,
+                      ease: "easeInOut",
+                    }}
+                  />
+                ))}
+              </div>
+
+              {/* Layer 3: Subtle static + breathing orbital base rings */}
+              <div className="vc-orbit-bg" aria-hidden="true">
+                <span className="vc-orbit ring-a" />
+                <span className="vc-orbit ring-b" />
+                <span className="vc-orbit ring-c" />
+                <span className="vc-orbit ring-d" />
+              </div>
+
+              {/* Minimal Top Header */}
+              <header className="vc-topbar">
+                <button
+                  type="button"
+                  className="vc-top-btn"
+                  onClick={backToChats}
+                  aria-label="Minimize call"
+                  title="Minimize"
+                >
+                  <Minimize2 size={18} />
+                </button>
+                <div className="vc-title-stack">
+                  <h2>{call.peer?.name || "Your contact"}</h2>
+                  <span
+                    role="status"
+                    className={`vc-status ${call.status === "answered" && !connectionLost ? "is-connected" : ""}`}
+                  >
+                    {call.status === "answered" && !connectionLost
+                      ? clock
+                      : call.status === "ringing"
+                        ? call.direction === "incoming"
+                          ? `Incoming ${call.type} call`
+                          : call.recipientReachable !== false
+                            ? "Ringing…"
+                            : "Calling…"
+                        : statusText}
+                  </span>
+                </div>
+                <span
+                  className={`vc-net-indicator ${canSignal ? "is-ok" : "is-warn"}`}
+                  title={canSignal ? "Connected" : "Reconnecting"}
+                  aria-label={canSignal ? "Connected" : "Reconnecting"}
+                >
+                  {canSignal ? <Wifi size={16} /> : <WifiOff size={16} />}
+                </span>
+              </header>
+
+              {/* Centered Caller Avatar with Cream Ring & Multi-Layered Ripple Waves */}
+              <div className="vc-avatar-stage">
+                <div className="vc-avatar-wrap">
+                  {[0, 0.85, 1.7, 2.55].map((delay, idx) => (
+                    <motion.span
+                      key={idx}
+                      className={`vc-pulse-ring ${idx % 2 ? "is-lav" : "is-cream"}`}
+                      aria-hidden="true"
+                      animate={
+                        call.status === "ringing"
+                          ? { scale: [1, 1.35, 1.65], opacity: [0.35, 0.15, 0] }
+                          : { scale: [1, 1.24, 1.45], opacity: [0.16, 0.08, 0] }
+                      }
+                      transition={{
+                        duration: call.status === "ringing" ? 3.2 : 4.6,
+                        delay: call.status === "ringing" ? delay : delay * 1.4,
+                        repeat: Infinity,
+                        ease: "easeOut",
+                      }}
+                    />
+                  ))}
+                  {call.status === "ringing" && (
+                    <motion.span
+                      className="vc-direct-pulse"
+                      aria-hidden="true"
+                      animate={{ scale: [1, 1.18, 1], opacity: [0.45, 0.12, 0.45] }}
+                      transition={{
+                        duration: 1.8,
+                        repeat: Infinity,
+                        ease: "easeInOut",
+                      }}
+                    />
+                  )}
+                  <div className="vc-avatar-ring">
+                    <Avatar person={call.peer} size={190} />
+                  </div>
+                </div>
+                {!call.otherDevice && <audio ref={remoteVideo} autoPlay muted={!speakerOn} />}
+              </div>
+
+              {/* Floating Rounded Bottom Control Sheet */}
+              <div className="vc-control-sheet">
+                {call.otherDevice ? (
+                  <div className="vc-other-device">
+                    <p>This call was answered on another device.</p>
+                    <button
+                      type="button"
+                      className="cream-pill-btn"
+                      onClick={() => cleanup()}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                ) : call.status === "ringing" && call.direction === "incoming" ? (
+                  <div className="vc-incoming-grid">
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className="vc-circle-btn is-decline"
+                        onClick={() => end(true)}
+                        aria-label="Decline call"
+                      >
+                        <PhoneOff size={24} />
+                      </motion.button>
+                      <span>Decline</span>
+                    </div>
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className="vc-circle-btn is-accept"
+                        onClick={accept}
+                        aria-label="Accept call"
+                        disabled={working || !online}
+                      >
+                        <Phone size={24} />
+                      </motion.button>
+                      <span>Accept</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="vc-grid">
+                    {/* Row 1: Speaker, Video, Mute */}
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className={`vc-circle-btn ${!speakerOn ? "is-active-lav" : ""}`}
+                        onClick={toggleSpeaker}
+                        aria-label={speakerOn ? "Mute speaker" : "Unmute speaker"}
+                        aria-pressed={!speakerOn}
+                      >
+                        {speakerOn ? <Volume2 size={22} /> : <VolumeX size={22} />}
+                      </motion.button>
+                      <span>Speaker</span>
+                    </div>
+
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className={`vc-circle-btn ${call.type === "video" && !camera ? "is-active-cream" : ""}`}
+                        onClick={call.type === "video" ? toggleCamera : undefined}
+                        disabled={call.type !== "video"}
+                        aria-label="Video camera"
+                      >
+                        {call.type === "video" && !camera ? (
+                          <CameraOff size={22} />
+                        ) : (
+                          <Camera size={22} />
+                        )}
+                      </motion.button>
+                      <span>Video</span>
+                    </div>
+
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className={`vc-circle-btn ${muted ? "is-active-cream" : ""}`}
+                        onClick={toggleMute}
+                        aria-label={muted ? "Unmute microphone" : "Mute microphone"}
+                        aria-pressed={muted}
+                      >
+                        {muted ? <MicOff size={22} /> : <Mic size={22} />}
+                      </motion.button>
+                      <span>Mute</span>
+                    </div>
+
+                    {/* Row 2: Minimize, Share/Sound, End */}
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className="vc-circle-btn"
+                        onClick={backToChats}
+                        aria-label="Minimize call"
+                      >
+                        <Minimize2 size={21} />
+                      </motion.button>
+                      <span>Minimize</span>
+                    </div>
+
+                    <div className="vc-ctrl-item">
+                      {!audioReady &&
+                      ringingTone &&
+                      preferences.ringtoneVolume !== 0 &&
+                      (ringingTone !== "incoming"
+                        ? preferences.callTones !== false
+                        : preferences.ringtone !== "silent") ? (
+                        <>
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.92 }}
+                            className="vc-circle-btn is-active-lav"
+                            onClick={() =>
+                              unlockCallAudio().then(setAudioReady).catch(showError)
+                            }
+                            aria-label="Enable call sound"
+                          >
+                            <Volume2 size={21} />
+                          </motion.button>
+                          <span>Sound</span>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="vc-circle-btn"
+                            disabled
+                            aria-label="Screen sharing unavailable"
+                          >
+                            <Share2 size={20} />
+                          </button>
+                          <span>Share</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="vc-ctrl-item">
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.92 }}
+                        className="vc-circle-btn is-decline"
+                        onClick={() => end(false)}
+                        aria-label="End call"
+                      >
+                        <PhoneOff size={23} />
+                      </motion.button>
+                      <span>End</span>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
-          {!minimized && !call.otherDevice && !audioReady && ringingTone && preferences.ringtoneVolume !== 0 && (ringingTone !== "incoming" ? preferences.callTones !== false : preferences.ringtone !== "silent") && <button type="button" className="btn btn-outline call-enable-sound" onClick={() => unlockCallAudio().then(setAudioReady).catch(showError)}><Volume2 size={17}/> Enable call sound</button>}
-          {!minimized && (call.otherDevice ? (
-            <div className="call-controls">
-              <button
-                type="button"
-                className="btn btn-outline"
-                onClick={() => cleanup()}
-              >
-                Dismiss
-              </button>
-            </div>
-          ) : (
-            <div className="call-controls">
-            {call.status === "ringing" && call.direction === "incoming" ? (
-              <button
-                className="call-button accept"
-                onClick={accept}
-                aria-label="Accept call"
-                disabled={working || !online}
-              >
-                <Phone />
-              </button>
-            ) : (
-              <>
-                <button
-                  className="call-button"
-                  onClick={toggleMute}
-                  aria-label={muted ? "Unmute" : "Mute"}
-                >
-                  {muted ? <MicOff /> : <Mic />}
-                </button>
-                {call.type === "video" && (
-                  <>
-                    <button
-                      className="call-button"
-                      onClick={toggleCamera}
-                      aria-label="Toggle camera"
-                    >
-                      {camera ? <Camera /> : <CameraOff />}
-                    </button>
-                    {!minimized && <><button
-                      className="call-button"
-                      onClick={switchCamera}
-                      disabled={switching}
-                      aria-label="Switch camera"
-                    >
-                      <SwitchCamera />
-                    </button>
-                    <button
-                      className="call-button"
-                      onClick={() =>
-                        remoteVideo.current
-                          ?.requestFullscreen?.()
-                          .catch(showError)
-                      }
-                      aria-label="Fullscreen"
-                    >
-                      <Maximize />
-                    </button>
-                    {(document.pictureInPictureEnabled ||
-                      typeof HTMLVideoElement?.prototype
-                        ?.webkitSetPresentationMode === "function") && (
-                      <button
-                        className="call-button"
-                        aria-label="Picture in picture"
-                        onClick={() =>
-                          enterSystemPip().then((ok) => {
-                            if (!ok)
-                              showError(
-                                new Error(
-                                  "Picture-in-picture is unavailable on this browser.",
-                                ),
-                              );
-                          })
-                        }
-                      >
-                        <PictureInPicture2 />
-                      </button>
-                    )}
-                    </>}
-                  </>
-                )}
-              </>
-            )}
-            <button
-              className="call-button decline"
-              onClick={() =>
-                end(call.status === "ringing" && call.direction === "incoming")
-              }
-              aria-label="End or reject call"
-            >
-              <PhoneOff />
-            </button>
-          </div>
-          ))}
         </div>
       )}
     </Context.Provider>

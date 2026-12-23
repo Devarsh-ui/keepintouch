@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect } from "react";
 import { Mic, Square, X, Send } from "lucide-react";
 import { showError } from "../store";
-export function VoiceRecorder({ send, disabled }) {
+export function VoiceRecorder({ send, disabled, lavender = false }) {
   const recorder = useRef(null);
   const stream = useRef(null);
   const chunks = useRef([]);
@@ -122,12 +122,13 @@ export function VoiceRecorder({ send, disabled }) {
   ) : (
     <button
       type="button"
-      className="icon-button"
+      className={lavender ? "mic-lavender-btn" : "icon-button"}
       disabled={disabled}
       onClick={start}
       aria-label="Record voice message"
+      title="Record voice note"
     >
-      <Mic size={22} />
+      <Mic size={lavender ? 19 : 22} />
     </button>
   );
 }
