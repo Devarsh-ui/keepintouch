@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useSelector } from "react-redux";
+import { AnimatePresence, motion } from "framer-motion";
 import {
-  Archive,
   ArrowLeft,
   Check,
   CheckCheck,
@@ -16,8 +16,6 @@ import {
   Forward,
   Info,
   MessageCircle,
-  Mic,
-  Paperclip,
   Phone,
   PhoneIncoming,
   PhoneOutgoing,
@@ -27,10 +25,6 @@ import {
   Plus,
   Reply,
   Search,
-  Send,
-  Smile,
-  Trash2,
-  Users,
   Video,
   X,
 } from "lucide-react";
@@ -715,6 +709,8 @@ export function Chats({ groupsOnly = false }) {
   const navigate = useNavigate();
   const calls = useCalls();
   const listings = useData("/chat/conversations");
+  const connections = useData("/users/connections");
+  const notifications = useData("/users/notifications", []);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [messages, setMessages] = useState([]);
@@ -724,7 +720,7 @@ export function Chats({ groupsOnly = false }) {
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState("");
-  const [typing, setTyping] = useState("");
+  const [typingByConvo, setTypingByConvo] = useState({});
   const [reply, setReply] = useState(null);
   const [modal, setModal] = useState(null);
   const [voiceActive, setVoiceActive] = useState(false);
@@ -768,8 +764,13 @@ export function Chats({ groupsOnly = false }) {
   const listRef = useRef(null);
   const innerRef = useRef(null);
   const fileRef = useRef(null);
+  const composerInputRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const highlightTimer = useRef(null);
+  const [highlightedId, setHighlightedId] = useState(null);
   const abortRef = useRef(null);
-  const typingTimer = useRef(null);
+  const typingTimers = useRef({});
+  const searchTimer = useRef(null);
   const messageRef = useRef([]);
   const historyRequest = useRef(null);
   const appliedSearch = useRef("");
@@ -783,8 +784,8 @@ export function Chats({ groupsOnly = false }) {
   const loadedIdRef = useRef(null);
   const current = useRef(id);
   current.current = id;
+
   const conversation = listings.data.find((row) => row._id === id);
-  const connections = useData("/users/connections");
   const peerRelation = conversation?.peer
     ? connections.data.find((row) => row.user?._id === conversation.peer._id)
     : null;
@@ -797,6 +798,10 @@ export function Chats({ groupsOnly = false }) {
     attachments: [],
     links: [],
   });
+  const unreadNotifications = notifications.data.filter(
+    (row) => !row.readAt,
+  ).length;
+
   const timeline = [
     ...messages.map((row) => ({ ...row, kind: "message" })),
     ...callHistory.map((row) => ({ ...row, kind: "call" })),
@@ -805,6 +810,7 @@ export function Chats({ groupsOnly = false }) {
       new Date(a.createdAt) - new Date(b.createdAt) ||
       String(a._id).localeCompare(String(b._id)),
   );
+
   const updateMessages = (rows) => {
     setMessages((old) => {
       const next = rows(old);
@@ -812,6 +818,7 @@ export function Chats({ groupsOnly = false }) {
       return next;
     });
   };
+
   const scrollBottom = (behavior = "auto") => {
     const el = listRef.current;
     if (!el) return;
@@ -825,10 +832,12 @@ export function Chats({ groupsOnly = false }) {
     }
     lastScrollTopRef.current = el.scrollTop;
   };
+
   const requestScroll = (behavior = "auto") => {
     pendingScrollRef.current =
       pendingScrollRef.current === "auto" ? "auto" : behavior;
   };
+
   function markRead(rows, conversationId = id) {
     if (document.hidden || !conversationId) return;
     const ids = rows
@@ -862,6 +871,7 @@ export function Chats({ groupsOnly = false }) {
         .catch(() => batch.forEach((messageId) => marked.delete(messageId)));
     }
   }
+
   async function load(
     before,
     search = "",
@@ -938,11 +948,13 @@ export function Chats({ groupsOnly = false }) {
       }
     }
   }
+
   useEffect(() => {
     setReply(null);
     setFile(null);
     setSelected([]);
     setMessageQuery("");
+    setSearchOpen(false);
     setDetails(false);
     setMessages([]);
     setCallHistory([]);
@@ -950,6 +962,7 @@ export function Chats({ groupsOnly = false }) {
     setMore(false);
     setHistoryError("");
     setModal(null);
+    setContextMenu(null);
     setShowScrollBottom(false);
     setUnreadIncoming(0);
     stickToBottomRef.current = true;
@@ -961,13 +974,20 @@ export function Chats({ groupsOnly = false }) {
     messageRef.current = [];
     readIds.current = new Set();
     appliedSearch.current = "";
-    setTyping("");
     load();
     return () => {
       historyRequest.current?.controller.abort();
       historyRequest.current = null;
+      clearTimeout(searchTimer.current);
     };
   }, [id]);
+
+  useEffect(() => {
+    if (searchOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [searchOpen]);
+
   useEffect(() => {
     const visible = () => {
       if (!document.hidden && id) markRead(messageRef.current);
@@ -975,6 +995,7 @@ export function Chats({ groupsOnly = false }) {
     document.addEventListener("visibilitychange", visible);
     return () => document.removeEventListener("visibilitychange", visible);
   }, [id]);
+
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -1001,6 +1022,7 @@ export function Chats({ groupsOnly = false }) {
       scrollBottom(behavior);
     }
   }, [id, conversation?._id, timeline.length, loading]);
+
   useEffect(() => {
     const el = listRef.current;
     const inner = innerRef.current;
@@ -1019,9 +1041,19 @@ export function Chats({ groupsOnly = false }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [id, conversation?._id]);
+
   useEffect(() => {
     const receive = (message) => {
       listings.reload();
+      if (message.conversation) {
+        clearTimeout(typingTimers.current[message.conversation]);
+        setTypingByConvo((prev) => {
+          if (!prev[message.conversation]) return prev;
+          const next = { ...prev };
+          delete next[message.conversation];
+          return next;
+        });
+      }
       if (message.conversation !== id) return;
       const own = message.sender?._id === user._id;
       if (own || stickToBottomRef.current) {
@@ -1059,10 +1091,31 @@ export function Chats({ groupsOnly = false }) {
       );
     };
     const typingEvent = (row) => {
-      if (row.conversation === id && row.user !== user._id) {
-        setTyping(row.typing ? `${row.name} is typing…` : "");
-        clearTimeout(typingTimer.current);
-        typingTimer.current = setTimeout(() => setTyping(""), 3000);
+      if (!row?.conversation || row.user === user._id) return;
+      clearTimeout(typingTimers.current[row.conversation]);
+      if (row.typing) {
+        setTypingByConvo((prev) => ({
+          ...prev,
+          [row.conversation]: { user: row.user, name: row.name },
+        }));
+        if (row.conversation === id && stickToBottomRef.current) {
+          requestScroll("smooth");
+        }
+        typingTimers.current[row.conversation] = setTimeout(() => {
+          setTypingByConvo((prev) => {
+            if (!prev[row.conversation]) return prev;
+            const next = { ...prev };
+            delete next[row.conversation];
+            return next;
+          });
+        }, 3500);
+      } else {
+        setTypingByConvo((prev) => {
+          if (!prev[row.conversation]) return prev;
+          const next = { ...prev };
+          delete next[row.conversation];
+          return next;
+        });
       }
     };
     const sync = () => {
@@ -1100,8 +1153,9 @@ export function Chats({ groupsOnly = false }) {
       notification: () => {
         listings.reload();
         connections.reload();
+        notifications.reload();
       },
-      presence: (presence) =>
+      presence: (presence) => {
         listings.setData((rows) =>
           rows.map((row) =>
             row.peer?._id === presence.user
@@ -1115,7 +1169,22 @@ export function Chats({ groupsOnly = false }) {
                 }
               : row,
           ),
-        ),
+        );
+        connections.setData((rows) =>
+          rows.map((row) =>
+            row.user?._id === presence.user
+              ? {
+                  ...row,
+                  user: {
+                    ...row.user,
+                    online: presence.online,
+                    lastSeen: presence.lastSeen,
+                  },
+                }
+              : row,
+          ),
+        );
+      },
     };
     Object.entries(bindings).forEach(([event, fn]) => socket.on(event, fn));
     return () =>
@@ -1136,6 +1205,28 @@ export function Chats({ groupsOnly = false }) {
       );
     }
   }
+
+  function handleSearchChange(value) {
+    setMessageQuery(value);
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
+      const next = value.trim();
+      if (next !== appliedSearch.current) {
+        appliedSearch.current = next;
+        load(undefined, next, false, true);
+      }
+    }, 280);
+  }
+
+  function clearSearch() {
+    clearTimeout(searchTimer.current);
+    setMessageQuery("");
+    if (appliedSearch.current) {
+      appliedSearch.current = "";
+      load(undefined, "", false, true);
+    }
+  }
+
   async function sendPayload(payload) {
     if (!socket.connected) {
       if (store.getState().token) socket.connect();
@@ -1155,6 +1246,7 @@ export function Chats({ groupsOnly = false }) {
       return request("post", "/chat/messages", payload);
     }
   }
+
   async function send(input, existing) {
     const payload = {
       conversation: id,
@@ -1202,6 +1294,7 @@ export function Chats({ groupsOnly = false }) {
       showError(err);
     }
   }
+
   async function upload(value, category = "attachment") {
     setUploading(true);
     setProgress(0);
@@ -1227,6 +1320,7 @@ export function Chats({ groupsOnly = false }) {
       setUploading(false);
     }
   }
+
   function submit(event) {
     event.preventDefault();
     if (uploading) return;
@@ -1246,12 +1340,51 @@ export function Chats({ groupsOnly = false }) {
       composerRef.current?.focus({ preventScroll: true }),
     );
   }
+
   const select = (messageId) =>
     setSelected((old) =>
       old.includes(messageId)
         ? old.filter((value) => value !== messageId)
         : [...old, messageId],
     );
+
+  async function bulkDeleteForMe() {
+    if (!selected.length) return;
+    const ids = [...selected];
+    const succeeded = [];
+    const failed = [];
+    for (const messageId of ids) {
+      try {
+        await request("patch", `/chat/messages/${messageId}`, {
+          action: "hide",
+        });
+        succeeded.push(messageId);
+      } catch {
+        failed.push(messageId);
+      }
+    }
+    if (succeeded.length) {
+      updateMessages((old) =>
+        old.filter((row) => !succeeded.includes(row._id)),
+      );
+      listings.reload();
+    }
+    setSelected(failed);
+    if (failed.length) {
+      store.dispatch(
+        toast(`Deleted ${succeeded.length}; ${failed.length} failed`),
+      );
+    } else {
+      store.dispatch(
+        toast(
+          succeeded.length === 1
+            ? "Message deleted for you"
+            : `${succeeded.length} messages deleted for you`,
+        ),
+      );
+    }
+  }
+
   async function messageAction(message, kind, value) {
     try {
       if (kind === "reply") {
@@ -1308,6 +1441,7 @@ export function Chats({ groupsOnly = false }) {
       setActionPending(false);
     }
   }
+
   async function toggleSetting(key) {
     try {
       await action(
@@ -1318,6 +1452,7 @@ export function Chats({ groupsOnly = false }) {
       );
     } catch {}
   }
+
   async function createGroup(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -1336,6 +1471,20 @@ export function Chats({ groupsOnly = false }) {
       navigate(`/app/chats/${row._id}`);
     } catch {}
   }
+
+  function startDirect(targetUserId) {
+    action("post", "/chat/direct", { user: targetUserId }, listings.reload)
+      .then((value) => {
+        setModal(null);
+        navigate(`/app/chats/${value._id}`);
+      })
+      .catch(() => {});
+  }
+
+  const archivedCount = listings.data.filter(
+    (row) => (!groupsOnly || row.type === "group") && row.settings.archived,
+  ).length;
+
   const filtered = listings.data.filter(
     (row) =>
       (!groupsOnly || row.type === "group") &&
@@ -1345,6 +1494,59 @@ export function Chats({ groupsOnly = false }) {
       (filter !== "unread" || row.unreadCount || row.settings.unread) &&
       nameOf(row).toLowerCase().includes(query.toLowerCase()),
   );
+
+  const activeTyping = id ? typingByConvo[id] || null : null;
+
+  useEffect(() => {
+    if (activeTyping && stickToBottomRef.current) {
+      requestAnimationFrame(() => scrollBottom("smooth"));
+    }
+  }, [activeTyping?.user]);
+
+  const onlineStatus = conversation?.peer?.online
+    ? "Online"
+    : conversation?.peer?.availability
+      ? conversation.peer.availability
+      : conversation?.description || "Group conversation";
+
+  function handleJumpToMessage(messageId) {
+    if (!messageId) return;
+    const node = listRef.current?.querySelector(
+      `[data-message-id="${messageId}"]`,
+    );
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedId(messageId);
+    clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightedId(null), 1500);
+  }
+
+  function handleQuickReply(message) {
+    setReply(message);
+    requestAnimationFrame(() => composerInputRef.current?.focus());
+  }
+
+  function handleContextCommand(message, kind, extra) {
+    setContextMenu(null);
+    if (kind === "info") {
+      setModal({ type: "info", message });
+      return;
+    }
+    if (kind === "open-edit") {
+      setModal({ type: "edit", message });
+      return;
+    }
+    if (kind === "open-delete") {
+      setModal({ type: "delete", mode: extra?.mode || "hide", message });
+      return;
+    }
+    if (kind === "open-report") {
+      setModal({ type: "report", message });
+      return;
+    }
+    messageAction(message, kind, extra);
+  }
+
   return (
     <div className={`chat-layout ${id ? "has-conversation" : ""}`}>
       <aside className="conversation-list">
@@ -1470,9 +1672,22 @@ export function Chats({ groupsOnly = false }) {
           id && listings.loading ? (
             <Busy />
           ) : (
-            <Empty title="A little hello goes a long way." Icon={MessageCircle}>
-              Choose a conversation or start a new one.
-            </Empty>
+            <div className="empty-chat-panel">
+              <div className="empty-chat-obsidian" aria-hidden="true" />
+              <div className="empty-chat-sheet">
+                <Empty title="Start a real conversation" Icon={MessageCircle}>
+                  Select a chat on the left or tap an active friend above to
+                  jump right in.
+                </Empty>
+                <button
+                  type="button"
+                  className="cream-pill-btn mt-3"
+                  onClick={() => setModal({ type: "new" })}
+                >
+                  New conversation
+                </button>
+              </div>
+            </div>
           )
         ) : (
           <>
@@ -1620,7 +1835,7 @@ export function Chats({ groupsOnly = false }) {
                     }
                     aria-label="Voice call"
                   >
-                    <Phone size={21} />
+                    <Search size={17} />
                   </button>
                   <button
                     className="icon-button"
@@ -1735,17 +1950,52 @@ export function Chats({ groupsOnly = false }) {
                   )
                     load(cursor, appliedSearch.current);
                 }}
-              >
-                <div className="chat-messages-inner" ref={innerRef}>
-                  {more && cursor && (
+                more={more}
+                cursor={cursor}
+                loading={loading}
+                historyError={historyError}
+                onLoadOlder={() => load(cursor, appliedSearch.current)}
+                onRetryHistory={() => load(undefined, appliedSearch.current)}
+                onAction={(message, anchorRect, own) =>
+                  setContextMenu({ message, anchorRect, own })
+                }
+                onReply={handleQuickReply}
+                onJumpToMessage={handleJumpToMessage}
+                highlightedId={highlightedId}
+                onOpenImage={(image) => setLightboxImage(image)}
+                selected={selected}
+                onSelect={select}
+                onRedial={(type, peer) => calls.start(id, type, peer)}
+                showScrollBottom={showScrollBottom}
+                unreadIncoming={unreadIncoming}
+                onScrollBottom={() => {
+                  stickToBottomRef.current = true;
+                  setShowScrollBottom(false);
+                  setUnreadIncoming(0);
+                  scrollBottom("smooth");
+                }}
+                searchQuery={appliedSearch.current}
+                isGroup={conversation.type === "group"}
+                typingUser={activeTyping}
+              />
+
+              <AnimatePresence>
+                {selected.length > 0 && (
+                  <motion.div
+                    className="selection-bar"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 8 }}
+                  >
+                    <span>
+                      <strong>{selected.length}</strong> selected
+                    </span>
                     <button
-                      className="text-link load-older"
-                      disabled={loading}
-                      onClick={() => load(cursor, appliedSearch.current)}
+                      type="button"
+                      className="cream-pill-btn btn-sm-pill"
+                      onClick={bulkDeleteForMe}
                     >
-                      {loading
-                        ? "Loading earlier messages…"
-                        : "Load earlier messages"}
+                      Delete for me
                     </button>
                   )}
                   {loading && !timeline.length && <Busy />}
@@ -1933,10 +2183,10 @@ export function Chats({ groupsOnly = false }) {
                     <button
                       type="button"
                       className="icon-button"
-                      onClick={() => setFile(null)}
-                      aria-label="Remove attachment"
+                      onClick={() => setSelected([])}
+                      aria-label="Clear selection"
                     >
-                      <X />
+                      <X size={17} />
                     </button>
                   )}
                 </div>
@@ -2527,135 +2777,6 @@ export function Chats({ groupsOnly = false }) {
                 label="Description"
                 defaultValue={conversation.description}
               />
-              <Field label="Group photograph">
-                <input
-                  type="file"
-                  className="form-control"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={async (event) => {
-                    const value = event.target.files[0];
-                    if (!value) return;
-                    const form = new FormData();
-                    form.append("file", value);
-                    form.append("category", "group-avatar");
-                    form.append("conversation", id);
-                    try {
-                      await request("post", "/media", form);
-                      await listings.reload();
-                    } catch (error) {
-                      showError(error);
-                    }
-                  }}
-                />
-              </Field>
-              {conversation.settings.role === "admin" &&
-                [
-                  ["send", "Send messages"],
-                  ["edit", "Edit group information"],
-                  ["add", "Add members"],
-                  ["invite", "Manage invitation links"],
-                ].map(([key, label]) => (
-                  <Field label={label} key={key}>
-                    <select
-                      className="form-select"
-                      name={key}
-                      defaultValue={conversation.permissions[key]}
-                    >
-                      <option value="members">All members</option>
-                      <option value="admins">Administrators</option>
-                    </select>
-                  </Field>
-                ))}
-              <button className="btn btn-primary">Save</button>
-            </form>
-          )}
-          {modal.type === "addMember" &&
-            connections.data
-              .filter((row) => row.state === "accepted")
-              .map((row) => (
-                <button
-                  className="person-button"
-                  key={row._id}
-                  onClick={() =>
-                    action(
-                      "post",
-                      `/chat/${id}/members`,
-                      { user: row.user._id },
-                      groupMembers.reload,
-                    )
-                      .then(() => setModal(null))
-                      .catch(() => {})
-                  }
-                >
-                  <Avatar person={row.user} />
-                  {row.user.name}
-                </button>
-              ))}
-          {modal.type === "edit" && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const text = new FormData(event.currentTarget)
-                  .get("text")
-                  .trim();
-                if (text) messageAction(modal.message, "edit", { text });
-              }}
-            >
-              <Field label="Message">
-                <textarea
-                  name="text"
-                  className="form-control"
-                  rows={4}
-                  defaultValue={modal.message.text}
-                  required
-                  maxLength={8000}
-                  autoFocus
-                />
-              </Field>
-              <div className="d-flex justify-content-end gap-2">
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() =>
-                    setModal({ type: "message", message: modal.message })
-                  }
-                >
-                  Cancel
-                </button>
-                <button className="btn btn-primary" disabled={actionPending}>
-                  {actionPending ? "Saving…" : "Save changes"}
-                </button>
-              </div>
-            </form>
-          )}
-          {modal.type === "delete" && (
-            <div>
-              <p>
-                {modal.mode === "delete"
-                  ? "Remove this message from the conversation for all participants?"
-                  : "Remove this message from your conversation?"}
-              </p>
-              <div className="d-flex flex-wrap justify-content-end gap-2">
-                <button
-                  className="btn btn-outline"
-                  onClick={() =>
-                    setModal({ type: "message", message: modal.message })
-                  }
-                >
-                  Cancel
-                </button>
-                <button
-                  className="btn btn-primary"
-                  disabled={actionPending}
-                  onClick={() => messageAction(modal.message, modal.mode)}
-                >
-                  {actionPending
-                    ? "Deleting…"
-                    : modal.mode === "delete"
-                      ? "Delete for everyone"
-                      : "Delete for me"}
-                </button>
-              </div>
             </div>
           )}
           {modal.type === "deleteSelected" && (

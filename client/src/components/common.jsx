@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Bell,
-  Check,
   Moon,
   Monitor,
   Sun,
@@ -14,32 +14,72 @@ import {
 } from "lucide-react";
 import { api, profile, theme, showError, toast } from "../store";
 
+function KitMark() {
+  return (
+    <svg
+      className="brand-mark-svg"
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect
+        x="2"
+        y="2"
+        width="60"
+        height="60"
+        rx="20"
+        fill="#FFF3D1"
+        stroke="rgba(17,11,9,0.12)"
+        strokeWidth="2"
+      />
+      <path
+        d="M16 25.5C16 19.701 20.701 15 26.5 15H38.5C44.299 15 49 19.701 49 25.5V34.5C49 40.299 44.299 45 38.5 45H27.2L17.6 51.2C16.82 51.7 16 51.14 16 50.22V25.5Z"
+        fill="#110B09"
+      />
+      <path
+        d="M26 35.5C29.2 35.5 31.8 29.8 36.2 26.8"
+        stroke="#C6B0F8"
+        strokeWidth="3.6"
+        strokeLinecap="round"
+      />
+      <circle cx="25.5" cy="35.5" r="3.6" fill="#FFF3D1" />
+      <circle cx="38" cy="25.5" r="5" fill="#C6B0F8" />
+    </svg>
+  );
+}
+
 export function Brand({ small = false, link = true }) {
   const brand = useSelector((state) => state.settings.brand);
+  const label =
+    brand?.name &&
+    brand.name !== "Keep in Touch" &&
+    brand.name !== "Kint"
+      ? brand.name
+      : "Kit";
+  const hasCustomLogo = Boolean(brand?.logo && brand.logo !== "/mark.svg");
   const content = (
     <>
-      <img src={brand?.logo || "/mark.svg"} alt="" />
-      {!small &&
-        (brand?.name && brand.name !== "Keep in Touch" ? (
-          <span>{brand.name}</span>
-        ) : (
-          <span>
-            Keep<span className="brand-accent"> in Touch</span>
-          </span>
-        ))}
+      {hasCustomLogo ? (
+        <img className="brand-mark-img" src={brand.logo} alt="" />
+      ) : (
+        <KitMark />
+      )}
+      {!small && (
+        <span className="brand-wordmark">
+          {label}
+          <span className="brand-dot" aria-hidden="true" />
+        </span>
+      )}
     </>
   );
   if (!link)
     return (
-      <div
-        className="brand brand-static"
-        aria-label={brand?.name || "Keep in Touch"}
-      >
+      <div className="brand brand-static" aria-label={label}>
         {content}
       </div>
     );
   return (
-    <Link className="brand" to="/" aria-label={brand?.name || "Keep in Touch"}>
+    <Link className="brand" to="/" aria-label={label}>
       {content}
     </Link>
   );
@@ -88,8 +128,8 @@ export function ThemeManager() {
       const dark = value === "dark" || (value === "system" && media.matches);
       document.documentElement.dataset.bsTheme = dark ? "dark" : "light";
       document.querySelector('meta[name="theme-color"]').content = dark
-        ? "#151521"
-        : "#f6f5f2";
+        ? "#0c0806"
+        : "#110b09";
     };
     localStorage.setItem("kit-theme", value);
     apply();
@@ -215,7 +255,7 @@ export function Field({ label, children, ...props }) {
     </label>
   );
 }
-export function Modal({ title, children, close }) {
+export function Modal({ title, children, close, className = "" }) {
   useEffect(() => {
     const handle = (event) => {
       if (event.key === "Escape") close();
@@ -224,27 +264,39 @@ export function Modal({ title, children, close }) {
     return () => document.removeEventListener("keydown", handle);
   }, [close]);
   return (
-    <div
+    <motion.div
       className="modal-backdrop-kit"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16 }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
     >
-      <section
-        className="kit-modal"
+      <motion.section
+        className={`kit-modal ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        initial={{ opacity: 0, scale: 0.95, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: "spring", stiffness: 420, damping: 32 }}
       >
         <header>
           <h3>{title}</h3>
-          <button className="icon-button" aria-label="Close" onClick={close}>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close"
+            onClick={close}
+          >
             <X size={20} />
           </button>
         </header>
         {children}
-      </section>
-    </div>
+      </motion.section>
+    </motion.div>
   );
 }
 let installEvent;

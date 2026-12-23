@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { motion } from "framer-motion";
 import {
   Bluetooth,
   Camera,
@@ -15,6 +16,7 @@ import {
   MessageCircle,
   Mic,
   MicOff,
+  Minimize2,
   Phone,
   PhoneOff,
   PictureInPicture2,
@@ -148,6 +150,7 @@ export function CallsProvider({ children }) {
   const [remoteStreams, setRemoteStreams] = useState({});
   const [connection, setConnection] = useState("Connecting");
   const [muted, setMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [camera, setCamera] = useState(true);
   const [switching, setSwitching] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -525,6 +528,7 @@ export function CallsProvider({ children }) {
     local.current = null;
     setStream(null);
     setMuted(false);
+    setSpeakerOn(true);
     setCamera(true);
     setRemoteMediaState({});
     facingModeRef.current = "user";

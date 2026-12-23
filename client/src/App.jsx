@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
+import { MotionConfig } from "framer-motion";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import { RefreshCw, X } from "lucide-react";
 import { Busy, ThemeManager, Toast } from "./components/common";
@@ -24,6 +25,7 @@ import {
   WorkspaceLayout,
   Connections,
   CallHistory,
+  NotificationsPage,
   Profile,
   UserSettings,
 } from "./pages/Workspace";
@@ -478,7 +480,12 @@ function Runtime() {
       "/privacy": "Privacy policy",
       "/terms": "Terms and conditions",
     };
-    const name = settings.brand?.name || "Keep in Touch";
+    const name =
+      settings.brand?.name &&
+      settings.brand.name !== "Keep in Touch" &&
+      settings.brand.name !== "Kint"
+        ? settings.brand.name
+        : "Kit";
     const page = location.pathname.startsWith("/app/chats")
       ? "Messages"
       : location.pathname
@@ -539,7 +546,7 @@ export default function App() {
   const user = useSelector((state) => state.user);
   const maintenance = useSelector((state) => state.settings.maintenance);
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <Runtime />
       <ThemeManager />
       <Toast />
@@ -588,10 +595,7 @@ export default function App() {
                 <Route path="groups" element={<Chats groupsOnly />} />
                 <Route path="connections" element={<Connections />} />
                 <Route path="calls" element={<CallHistory />} />
-                <Route
-                  path="notifications"
-                  element={<Navigate to="/app/chats" replace />}
-                />
+                <Route path="notifications" element={<NotificationsPage />} />
                 <Route path="settings" element={<UserSettings />} />
                 <Route path="profile" element={<Profile />} />
               </Route>
@@ -659,6 +663,6 @@ export default function App() {
           </Routes>
         </Suspense>
       </CallsProvider>
-    </>
+    </MotionConfig>
   );
 }
