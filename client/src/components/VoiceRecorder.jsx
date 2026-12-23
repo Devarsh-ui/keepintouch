@@ -1,93 +1,36 @@
-import React, {
-  forwardRef,
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-} from "react";
-import { Mic, Pause, Send, Trash2 } from "lucide-react";
+import React, { useRef, useState, useEffect } from "react";
+import { Mic, Square, X, Send } from "lucide-react";
 import { showError } from "../store";
-
-const BAR_COUNT = 28;
-
-export const VoiceRecorder = forwardRef(function VoiceRecorder(
-  { send, disabled, onActiveChange },
-  ref,
-) {
+export function VoiceRecorder({ send, disabled, lavender = false }) {
   const recorder = useRef(null);
   const stream = useRef(null);
   const chunks = useRef([]);
-  const modeRef = useRef("discard");
-  const audioCtxRef = useRef(null);
-  const rafRef = useRef(null);
-
+  const cancelled = useRef(false);
+  const [file, setFile] = useState(null);
+  const [url, setUrl] = useState("");
   const [recording, setRecording] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [sending, setSending] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [bars, setBars] = useState(() => Array(BAR_COUNT).fill(0.18));
-
   useEffect(() => {
-    onActiveChange?.(recording);
-  }, [recording, onActiveChange]);
-
-  useEffect(() => {
-    if (!recording || paused) return;
+    if (!recording) return;
     const id = setInterval(() => setElapsed((value) => value + 1), 1000);
     return () => clearInterval(id);
-  }, [recording, paused]);
-
-  function stopMeter() {
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    audioCtxRef.current?.close?.().catch(() => {});
-    audioCtxRef.current = null;
-  }
-
+  }, [recording]);
   useEffect(
     () => () => {
-      stopMeter();
       stream.current?.getTracks().forEach((track) => track.stop());
     },
     [],
   );
-
-  function startMeter(mediaStream) {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    try {
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(mediaStream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      let tick = 0;
-      const sample = () => {
-        if (recorder.current?.state === "recording") {
-          tick += 1;
-          if (tick % 4 === 0) {
-            analyser.getByteFrequencyData(data);
-            let sum = 0;
-            for (let i = 0; i < data.length; i += 1) sum += data[i];
-            const level = Math.min(
-              1,
-              Math.max(0.14, sum / (data.length * 140)),
-            );
-            setBars((prev) => [...prev.slice(1), level]);
-          }
-        }
-        rafRef.current = requestAnimationFrame(sample);
-      };
-      rafRef.current = requestAnimationFrame(sample);
-    } catch {}
-  }
-
+  useEffect(() => {
+    if (!file) {
+      setUrl("");
+      return;
+    }
+    const value = URL.createObjectURL(file);
+    setUrl(value);
+    return () => URL.revokeObjectURL(value);
+  }, [file]);
   async function start() {
-    if (disabled || recording || sending) return;
     try {
       stream.current = await navigator.mediaDevices.getUserMedia({
         audio: true,
@@ -102,134 +45,90 @@ export const VoiceRecorder = forwardRef(function VoiceRecorder(
         mime ? { mimeType: mime } : {},
       );
       chunks.current = [];
-      modeRef.current = "discard";
-      recorder.current.ondataavailable = (event) => {
-        if (event.data?.size) chunks.current.push(event.data);
-      };
-      recorder.current.onstop = async () => {
-        stopMeter();
-        stream.current?.getTracks().forEach((track) => track.stop());
-        const shouldSend =
-          modeRef.current === "send" && chunks.current.length > 0;
-        const recordedType = recorder.current?.mimeType || "audio/webm";
-        const collected = [...chunks.current];
-        chunks.current = [];
-        setRecording(false);
-        setPaused(false);
-        setElapsed(0);
-        setBars(Array(BAR_COUNT).fill(0.18));
-        if (shouldSend) {
-          setSending(true);
-          try {
-            const ext = recordedType.includes("mp4")
-              ? "m4a"
-              : recordedType.includes("ogg")
-                ? "ogg"
-                : "webm";
-            const file = new File(collected, `voice-${Date.now()}.${ext}`, {
-              type: recordedType,
-            });
-            await send(file, "voice");
-          } catch (err) {
-            showError(err);
-          } finally {
-            setSending(false);
-          }
+      cancelled.current = false;
+      recorder.current.ondataavailable = (event) =>
+        chunks.current.push(event.data);
+      recorder.current.onstop = () => {
+        stream.current.getTracks().forEach((track) => track.stop());
+        if (!cancelled.current) {
+          const type = recorder.current.mimeType;
+          const ext = type.includes("mp4")
+            ? "m4a"
+            : type.includes("ogg")
+              ? "ogg"
+              : "webm";
+          setFile(
+            new File(chunks.current, `voice-${Date.now()}.${ext}`, { type }),
+          );
         }
+        setRecording(false);
       };
-      recorder.current.start(200);
-      startMeter(stream.current);
+      recorder.current.start();
       setElapsed(0);
-      setPaused(false);
-      setBars(Array(BAR_COUNT).fill(0.18));
       setRecording(true);
     } catch (err) {
-      stopMeter();
       stream.current?.getTracks().forEach((track) => track.stop());
       showError(err);
     }
   }
-
-  useImperativeHandle(ref, () => ({ start }), [disabled, recording, sending]);
-
-  function finish(mode) {
-    modeRef.current = mode;
-    if (recorder.current?.state && recorder.current.state !== "inactive") {
-      recorder.current.stop();
-    } else {
-      stopMeter();
-      stream.current?.getTracks().forEach((track) => track.stop());
-      setRecording(false);
-      setPaused(false);
-    }
+  function stop(cancel = false) {
+    cancelled.current = cancel;
+    recorder.current?.stop();
   }
-
-  function togglePause() {
-    const rec = recorder.current;
-    if (!rec || rec.state === "inactive") return;
-    if (rec.state === "recording" && typeof rec.pause === "function") {
-      rec.pause();
-      setPaused(true);
-    } else if (rec.state === "paused" && typeof rec.resume === "function") {
-      rec.resume();
-      setPaused(false);
-    }
-  }
-
-  if (!recording) return null;
-
-  return (
-    <div
-      className="whatsapp-voice-bar"
-      role="region"
-      aria-label="Voice recording"
-    >
+  return recording ? (
+    <div className="voice-controls">
+      <span className="record-dot" />
+      {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
       <button
         type="button"
-        className="voice-trash-btn"
-        onClick={() => finish("discard")}
-        aria-label="Cancel voice message"
-        title="Delete recording"
+        className="icon-button"
+        onClick={() => stop()}
+        aria-label="Stop recording"
       >
-        <Trash2 size={20} />
+        <Square size={19} />
       </button>
-      <span
-        className={`record-dot ${paused ? "paused" : ""}`}
-        aria-hidden="true"
-      />
-      <span className="voice-timer">
-        {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
-      </span>
-      <div className="voice-wave" aria-hidden="true">
-        {bars.map((level, index) => (
-          <span
-            key={index}
-            className="voice-wave-bar"
-            style={{ height: `${Math.round(level * 22)}px` }}
-          />
-        ))}
-      </div>
-      {typeof recorder.current?.pause === "function" && (
-        <button
-          type="button"
-          className="voice-pause-btn"
-          onClick={togglePause}
-          aria-label={paused ? "Resume recording" : "Pause recording"}
-          title={paused ? "Resume" : "Pause"}
-        >
-          {paused ? <Mic size={19} /> : <Pause size={19} />}
-        </button>
-      )}
       <button
         type="button"
-        className="send-button voice-send-btn"
-        disabled={sending}
-        onClick={() => finish("send")}
-        aria-label="Send voice message"
-        title="Send voice message"
+        className="icon-button"
+        onClick={() => stop(true)}
+        aria-label="Cancel recording"
       >
-        <Send size={20} />
+        <X size={19} />
       </button>
     </div>
+  ) : file ? (
+    <div className="voice-controls">
+      <audio src={url} controls />
+      <button
+        type="button"
+        className="icon-button"
+        onClick={() => setFile(null)}
+        aria-label="Discard recording"
+      >
+        <X />
+      </button>
+      <button
+        type="button"
+        className="icon-button"
+        onClick={async () => {
+          await send(file, "voice");
+          setFile(null);
+        }}
+        aria-label="Send recording"
+      >
+        <Send />
+      </button>
+    </div>
+  ) : (
+    <button
+      type="button"
+      className={lavender ? "mic-lavender-btn" : "icon-button"}
+      disabled={disabled}
+      onClick={start}
+      aria-label="Record voice message"
+      title="Record voice note"
+    >
+      <Mic size={lavender ? 19 : 22} />
+    </button>
   );
-});
+}

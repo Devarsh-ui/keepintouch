@@ -1,0 +1,190 @@
+/* Layout adjustments for the current page components */
+.auth-main {
+  min-width: 0;
+  min-height: 100%;
+}
+@media (min-width: 721px) {
+  .auth-art {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100dvh;
+  }
+  .auth-art-copy { margin: auto 0; }
+}
+
+.app-rail nav a {
+  width: 100%;
+  min-height: 58px;
+  padding: 7px 3px;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--obsidian-muted);
+  border-radius: 16px;
+}
+.app-rail nav a span:not(.rail-badge) {
+  font-size: 10px;
+  font-weight: 650;
+}
+.app-rail nav a.active {
+  background: var(--lavender-accent);
+  color: var(--cream-ink);
+}
+.app-rail nav a:hover:not(.active) {
+  background: var(--obsidian-glass);
+}
+
+.workspace-main:has(.chat-layout) {
+  overflow: hidden;
+}
+.workspace-main .chat-layout {
+  height: 100%;
+  min-height: 0;
+}
+.conversation-list .panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 18px 12px;
+  color: #fff;
+}
+.panel-heading h1 {
+  margin: 3px 0 0;
+  font-size: 24px;
+  font-weight: 800;
+}
+.panel-heading .eyebrow {
+  color: var(--obsidian-muted);
+  font-size: 10px;
+  letter-spacing: .12em;
+  font-weight: 700;
+}
+.conversation-list .primary-icon {
+  background: var(--cream);
+  color: var(--cream-ink);
+}
+.conversation-list > .search-box {
+  margin: 0 16px 12px;
+  background: var(--obsidian-glass);
+  color: var(--obsidian-muted);
+  border-color: var(--obsidian-border);
+}
+.conversation-list .search-box input { color: #fff; }
+.chat-filters {
+  display: flex;
+  gap: 6px;
+  padding: 0 16px 12px;
+  flex-wrap: wrap;
+}
+.chat-filters button {
+  border: 1px solid var(--obsidian-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--obsidian-muted);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.chat-filters button.active {
+  background: var(--lavender-accent);
+  border-color: transparent;
+  color: var(--cream-ink);
+}
+.conversation-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px;
+}
+.conversation-list .conversation-item {
+  color: #fff;
+  text-decoration: none;
+  min-width: 0;
+}
+.conversation-list .conversation-item > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.conversation-list .conversation-item:hover,
+.conversation-list .conversation-item.active {
+  background: var(--obsidian-glass);
+  color: #fff;
+}
+.conversation-list .conversation-preview {
+  display: block;
+  color: var(--obsidian-muted);
+}
+.conversation-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  color: var(--obsidian-muted);
+  flex-shrink: 0;
+}
+.conversation-list .list-bottom {
+  padding: 12px 18px max(16px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--obsidian-border);
+}
+.conversation-list .list-bottom button { color: var(--cream); }
+.chat-header {
+  flex-direction: row;
+  justify-content: space-between;
+}
+.chat-header-person { min-width: 0; }
+.active-chat .composer {
+  width: 100%;
+  max-width: none;
+}
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--surface-2);
+}
+.composer-row textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  padding: 9px 4px;
+}
+.composer-row .emoji-wrap { position: relative; }
+.composer-row .emoji-popover { bottom: calc(100% + 10px); }
+
+@media (max-width: 720px) {
+  .auth-main { min-height: 0; }
+  .floating-bottom-nav {
+    display: flex;
+    position: fixed;
+    left: 50%;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: min(360px, calc(100% - 24px));
+    height: 64px;
+    padding: 5px 10px;
+    background: var(--obsidian);
+    border: 1px solid var(--obsidian-border);
+    border-radius: 999px;
+    z-index: 40;
+    box-shadow: var(--shadow-lg);
+  }
+  .workspace-main:has(.chat-layout:not(.has-conversation)) .conversation-list-scroll {
+    padding-bottom: 80px;
+  }
+  .workspace-main:has(.chat-layout:not(.has-conversation)) .list-bottom {
+    padding-bottom: 86px;
+  }
+  .workspace-main:not(:has(.chat-layout)) { padding-bottom: 86px; }
+  .active-chat .composer { padding: 8px 10px max(10px, env(safe-area-inset-bottom)); }
+}
