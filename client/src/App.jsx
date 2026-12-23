@@ -4,6 +4,8 @@ import { useDispatch, useSelector } from "react-redux";
 import { MotionConfig } from "framer-motion";
 import { useRegisterSW } from "virtual:pwa-register/react";
 import { X } from "lucide-react";
+import { applyAppUpdate } from "./services/appUpdates";
+import "./updates.css";
 import { Busy, ThemeManager, Toast } from "./components/common";
 import { CallsProvider } from "./components/Calls";
 import {
@@ -75,6 +77,8 @@ function ServiceWorker() {
   } = useRegisterSW();
   const [online, setOnline] = useState(navigator.onLine);
   const [dismissed, setDismissed] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState(false);
   const [pwa, setPwa] = useState(
     () =>
       window.matchMedia("(display-mode: standalone)").matches ||
@@ -97,9 +101,17 @@ function ServiceWorker() {
   useEffect(() => {
     if (needRefresh) setDismissed(false);
   }, [needRefresh]);
-  useEffect(() => {
-    if (needRefresh && !pwa) updateServiceWorker(true);
-  }, [needRefresh, pwa, updateServiceWorker]);
+  async function update() {
+    if (updating) return;
+    setUpdating(true);
+    setUpdateError(false);
+    try {
+      if (!(await applyAppUpdate())) await updateServiceWorker(true);
+    } catch {
+      setUpdating(false);
+      setUpdateError(true);
+    }
+  }
   return (
     <>
       {!online && (
@@ -107,15 +119,16 @@ function ServiceWorker() {
           You’re offline. Messaging and calling need an internet connection.
         </div>
       )}
-      {pwa && needRefresh && !dismissed && (
+      {needRefresh && !dismissed && (
         <div className="update-banner" role="status">
-          <span>An app update is available.</span>
+          <span className="update-banner-copy"><strong>{updateError ? "Update could not finish" : "Update available"}</strong><small>{updateError ? "Please try again." : "A newer version of Kit is ready."}</small></span>
           <button
             type="button"
             className="update-banner-action"
-            onClick={() => updateServiceWorker(true)}
+            disabled={updating}
+            onClick={update}
           >
-            Update now
+            {updating ? "Updating…" : "Update now"}
           </button>
           <button
             type="button"

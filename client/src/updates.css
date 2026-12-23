@@ -1,0 +1,27 @@
+.update-banner {
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  border: 1px solid var(--obsidian-border);
+  border-radius: 20px;
+}
+.update-banner-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.update-banner-copy small { color: var(--obsidian-muted); }
+.update-banner-action { padding: 8px 14px; white-space: nowrap; }
+.update-banner-close { flex-shrink: 0; }
+.install-dialog-copy {
+  display: grid;
+  gap: 14px;
+  color: var(--text);
+}
+.install-dialog-copy p { margin: 0; color: var(--secondary); }
+.install-dialog-copy button { justify-self: start; }
+@media (max-width: 480px) {
+  .update-banner-copy small { display: none; }
+  .update-banner { gap: 8px; padding: 9px 10px; }
+}

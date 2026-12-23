@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Copy,
   Laptop,
+  Info,
   Lock,
   LogOut,
   MessageCircle,
@@ -48,6 +49,7 @@ import { NotificationsList } from "../components/NotificationsDrawer";
 import { PasswordField } from "./Auth";
 import { useData, action } from "../hooks/useData";
 import { useCalls } from "../components/Calls";
+import { appVersion, checkAppUpdate, applyAppUpdate } from "../services/appUpdates";
 import { playCallTone, ringtones } from "../services/callAudio";
 import {
   disablePushSubscription,
@@ -835,6 +837,7 @@ const settingsSections = [
     "Light, dark, system theme, and install app",
     Palette,
   ],
+  ["updates", "App updates", "Version and update settings", Info],
   [
     "blocked",
     "Blocked users",
@@ -849,6 +852,8 @@ export function UserSettings() {
   const sessions = useData("/users/sessions");
   const blocks = useData("/users/blocks");
   const [tab, setTab] = useState(null);
+  const [updateStatus, setUpdateStatus] = useState("");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [ringVolume, setRingVolume] = useState(
     user.notifications.ringtoneVolume ?? 65,
@@ -1134,6 +1139,44 @@ export function UserSettings() {
                 </>
               )}
 
+              {tab === "updates" && (
+                <>
+                  <div className="setting-row">
+                    <div><strong>App version</strong><p>{appVersion}</p></div>
+                  </div>
+                  <div className="setting-row">
+                    <div><strong>Check for updates</strong><p>Check for a newer version of Kit.</p></div>
+                    <button type="button" className="btn btn-outline" disabled={checkingUpdate}
+                      onClick={async () => {
+                        setCheckingUpdate(true);
+                        setUpdateStatus("");
+                        try {
+                          const status = await checkAppUpdate();
+                          setUpdateStatus({
+                            ready: "An update is ready to install.",
+                            current: "No newer version was found.",
+                            unavailable: "Updates are unavailable in this browser session.",
+                            failed: "The update could not be prepared. Try again.",
+                          }[status]);
+                        } catch {
+                          setUpdateStatus("Could not check for updates. Try again.");
+                        } finally {
+                          setCheckingUpdate(false);
+                        }
+                      }}>
+                      {checkingUpdate ? "Checking…" : "Check for updates"}
+                    </button>
+                  </div>
+                  {updateStatus && <p role="status" className="muted">{updateStatus}</p>}
+                  {updateStatus === "An update is ready to install." && (
+                    <button type="button" className="cream-pill-btn" onClick={async () => {
+                      try {
+                        if (!(await applyAppUpdate())) setUpdateStatus("No update is waiting.");
+                      } catch { setUpdateStatus("Could not apply the update. Try again."); }
+                    }}>Update now</button>
+                  )}
+                </>
+              )}
               {tab === "appearance" && (
                 <>
                   <div className="setting-row">

@@ -314,6 +314,7 @@ window.addEventListener("appinstalled", () => {
 });
 export function InstallButton({ instructions = false, compact = false, className = "" }) {
   const [available, setAvailable] = useState(Boolean(installEvent));
+  const [showInstall, setShowInstall] = useState(false);
   const [installed, setInstalled] = useState(standalone() || installedThisSession);
   useEffect(() => {
     const mode = window.matchMedia("(display-mode: standalone)");
@@ -325,11 +326,20 @@ export function InstallButton({ instructions = false, compact = false, className
   const classes = compact ? `install-compact ${className}` : `btn btn-outline install-app-button ${className}`;
   if (installed) return instructions ? <p className="success-text">Keep in Touch is installed.</p> : null;
   return available ? (
+    <>
     <button
       type="button" className={classes} aria-label="Install Keep in Touch" title="Install app"
-      onClick={async () => {
+      onClick={() => setShowInstall(true)}
+    >
+      <Download size={17} /> <span>Install app</span>
+    </button>
+    {showInstall && (
+      <Modal title="Install Kit" close={() => setShowInstall(false)}>
+        <div className="install-dialog-copy">
+          <p>Keep in Touch on your home screen or desktop for quick access.</p>
+          <button type="button" className="cream-pill-btn" onClick={async () => {
         const event = installEvent;
-        if (!event) return;
+        if (!event) { setShowInstall(false); return; }
         installEvent = null;
         window.dispatchEvent(new Event("kit-install"));
         try {
@@ -337,10 +347,12 @@ export function InstallButton({ instructions = false, compact = false, className
           const result = await event.userChoice;
           if (result?.outcome === "accepted") { installedThisSession = true; window.dispatchEvent(new Event("kit-install")); }
         } catch { showError(new Error("Open the browser menu to install Keep in Touch.")); }
-      }}
-    >
-      <Download size={17} /> <span>Install app</span>
-    </button>
+        finally { setShowInstall(false); }
+          }}><Download size={17} /> Install app</button>
+        </div>
+      </Modal>
+    )}
+    </>
   ) : instructions ? (
     <p className="muted">
       Use the installation instructions for your device below.
